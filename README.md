@@ -4,6 +4,28 @@
 
 A BepInEx client mod for **SPT 4.1.6**.
 
+## Showcase
+
+**EOTech Vudu**
+
+![Vudu](vudu%20other%20glass%202.gif)
+
+**EOTech Vudu**
+
+![Vudu flashlight](vudu%20flashligh%20glass.gif)
+
+**EOTech EXPS3-1** : effects while not aiming
+
+![EXPS3-1](EXPS3-1%20non-ADS%20glass.gif)
+
+**Walther MRS**
+
+![MRS](MRS%20glass.gif)
+
+**Walther MRS**
+
+![MRS](mrs%20glas%202.gif)
+
 ## What it does
 
 **Scopes**
@@ -43,12 +65,19 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 **Overall Strength** changes how strong the effects are, not how big: at 50 % a ghost is as big but half as bright. The **Dirt** sliders (Irregularity, Size, Blur, Opacity, Amount) multiply all seven dirt layers at once.
 
+## Requirements
+
+- SPT 4.1.6. BepInEx comes with SPT.
+- [WTT - ContentBackport](https://github.com/WelcomeToThursday/WTT-Backport) is recommended. [Stance Overhaul](https://github.com/space-commits/spt-stance-overhaul), [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0), [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium), [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons), [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) and [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) are optional.
+
 ## Install
 
 1. Extract the zip into your SPT folder (the one with `EscapeFromTarkov.exe`).
 2. You should now have `BepInEx/plugins/ScopeGlassplay/ScopeGlassplay.dll`.
 
-To uninstall, delete the `BepInEx/plugins/ScopeGlassplay` folder. The settings file is `BepInEx/config/com.runrunromeo.scopeglassplay.cfg`.
+To uninstall, delete the `BepInEx/plugins/ScopeGlassplay` folder.
+
+The settings file is `BepInEx/config/com.runrunromeo.scopeglassplay.cfg`.
 
 ## Source code
 
