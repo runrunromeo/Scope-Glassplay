@@ -1,0 +1,40 @@
+# Scope Glassplay: source code
+
+The source code of the Scope Glassplay release DLL (`BepInEx/plugins/ScopeGlassplay/ScopeGlassplay.dll`), a
+BepInEx client plugin for SPT 4.1.6.
+
+## Build
+
+1. Install a .NET SDK.
+2. Run:
+
+   ```powershell
+   ./build.ps1 -GameDir "C:\path\to\your\SPT"
+   ```
+
+   The game's own DLLs are referenced from that folder (`EscapeFromTarkov_Data/Managed`, `BepInEx/core`). Nothing is
+   downloaded.
+3. The result is `bin/Release/ScopeGlassplay.dll`.
+
+If the build cannot find .NET Framework 4.7.2 reference assemblies, pass `-FrameworkPath` with a folder that has
+them, for example Unity's `MonoBleedingEdge/lib/mono/4.7.2-api`.
+
+The sight data (each scope's eyepiece edge and each red dot / reflex sight's window shape) is not part of this
+source. The released DLL has it built in; a DLL built from this source alone shows no effect on any sight. To use
+it, put `scopes.txt.gz` and `red-dots.txt.gz` (the resources of the released DLL) into a `data`
+folder here before building.
+
+## What is where
+
+| File | What it does |
+|---|---|
+| `src/Plugin.cs` | The plugin: loads the settings and the shader, installs the hook, stands aside for the dev build. |
+| `src/LensHook.cs` | The Harmony hook into the game's optic draw: right after the scope picture, after the red dot glass, and at the end of the optic step. |
+| `src/LensEffect.cs` | Draws the effects on the scope picture and on red dot / reflex glass, with the built-in sight data. |
+| `src/LensEffect.Steady.cs` | Light Steadying Time: the light effects follow a light's brightness smoothly. |
+| `src/LensEffect.LightSkip.cs` | Skip Light Effects With No Light. |
+| `src/Settings.cs` | All effect settings (bound to a file that is never written). |
+| `src/ReleaseMenu.cs` | The F12 menu (24 sections) and how it feeds the effect settings (Overall Strength, Dirt %). |
+| `src/ReleaseDefaults.cs` | The default look. |
+| `shaders/LensDistortion.shader` | The shader source. |
+| `assets/scope-glassplay.bundle` | The same shader, built with Unity 2022.3.43f1. |

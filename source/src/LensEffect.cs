@@ -1,0 +1,2238 @@
+using System;
+using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
+using System.Linq;
+using Comfort.Common;
+using EFT;
+using EFT.CameraControl;
+using UnityEngine;
+using UnityEngine.Rendering;
+using Object = UnityEngine.Object;
+
+namespace ScopeLensEffects
+{
+    internal static partial class LensEffect
+    {
+        private const string Resource = "ScopeLensEffects.ScopeLens.bundle";
+        private const string ShaderName = "ScopeLensEffects/LensDistortion";
+        private const float SafeRadius = 0.97f, RimWidth = 0.035f;
+        private const float BaselineSeconds = 1.5f, BaselineMaxMm = 10f, BaselineGateMm = 1.5f, NewAimGapSeconds = 0.5f;
+
+        private static readonly int CopyId = Shader.PropertyToID("_ScopeLensCopy");
+        private static readonly int CenterId = Shader.PropertyToID("_LensCenterOS");
+        private static readonly int AxisUId = Shader.PropertyToID("_LensAxisU");
+        private static readonly int AxisVId = Shader.PropertyToID("_LensAxisV");
+        private static readonly int RadiusId = Shader.PropertyToID("_LensRadiusOS");
+        private static readonly int EyeShiftId = Shader.PropertyToID("_EyeShift");
+        private static readonly int LookId = Shader.PropertyToID("_Look");
+        private static readonly int ShadowId = Shader.PropertyToID("_Shadow");
+        private static readonly int GhostId = Shader.PropertyToID("_Ghost");
+        private static readonly int Ghost2Id = Shader.PropertyToID("_Ghost2");
+        private static readonly int GlareId = Shader.PropertyToID("_Glare");
+        private static readonly int TubeId = Shader.PropertyToID("_Tube");
+        private static readonly int EdgeId = Shader.PropertyToID("_Edge");
+        private static readonly int RimId = Shader.PropertyToID("_Rim");
+        private static readonly int DebugId = Shader.PropertyToID("_Debug");
+        private static readonly int ArcRimId = Shader.PropertyToID("_ArcRim");
+        private static readonly int CamTexId = Shader.PropertyToID("_CamTex");
+        private static readonly int VigWId = Shader.PropertyToID("_VigW");
+        private static readonly int VigBId = Shader.PropertyToID("_VigB");
+        private static readonly int VigMapId = Shader.PropertyToID("_ScopeLensVig");
+        private static readonly int VigAId = Shader.PropertyToID("_ScopeLensVigA");
+        private static readonly int VigBlurId = Shader.PropertyToID("_ScopeLensVigB");
+        private static readonly int VigId = Shader.PropertyToID("_Vig");
+        private static readonly int VigBaseId = Shader.PropertyToID("_VigBase");
+        private const int VigBaseBins = 12;
+        private const float AlignedShift = 0.12f;
+        private const float VigSigma = 0.08f;
+        private static readonly int BrightId = Shader.PropertyToID("_ScopeLensBright");
+        private static readonly int GhostTexId = Shader.PropertyToID("_ScopeLensGhost");
+        private static readonly int LightId = Shader.PropertyToID("_ScopeLensLight");
+        private static readonly int LightSrcId = Shader.PropertyToID("_ScopeLensLightSrc");
+        private static readonly int LightAId = Shader.PropertyToID("_ScopeLensLightA");
+        private static readonly int LightBId = Shader.PropertyToID("_ScopeLensLightB");
+        private static readonly int LightLevelId = Shader.PropertyToID("_LightLevel");
+        private static readonly int LightWideId = Shader.PropertyToID("_LightWide");
+        private static readonly int BlurSigmaId = Shader.PropertyToID("_BlurSigma");
+        private static readonly int CoverId = Shader.PropertyToID("_ScopeLensCover");
+        private static readonly int CoverAId = Shader.PropertyToID("_ScopeLensCoverA");
+        private static readonly int CoverBId = Shader.PropertyToID("_ScopeLensCoverB");
+        private static readonly int Stick2Id = Shader.PropertyToID("_Stick2");
+        private static readonly int ArcLightId = Shader.PropertyToID("_ScopeLensArcLight");
+        private static readonly int ArcAId = Shader.PropertyToID("_ScopeLensArcA");
+        private static readonly int ArcBId = Shader.PropertyToID("_ScopeLensArcB");
+        private static readonly int ArcSigmaId = Shader.PropertyToID("_ArcSigma");
+        private static readonly int LensPullId = Shader.PropertyToID("_LensPull");
+        private static readonly int ReadRimId = Shader.PropertyToID("_ReadRim");
+        private static readonly int BrightPowId = Shader.PropertyToID("_ScopeLensBrightPow");
+        private static readonly int GhostSrcId = Shader.PropertyToID("_ScopeLensGhostSrc");
+        private static readonly int GhostLiftId = Shader.PropertyToID("_ScopeLensGhostLift");
+        private static readonly int GhostLiftAId = Shader.PropertyToID("_ScopeLensGhostLiftA");
+        private static readonly int GhostLiftBId = Shader.PropertyToID("_ScopeLensGhostLiftB");
+        private static readonly int PowKId = Shader.PropertyToID("_PowK");
+        private static readonly int PowSelectId = Shader.PropertyToID("_PowSelect");
+        private static readonly int LiftId = Shader.PropertyToID("_Lift");
+        private static readonly int Ghost3Id = Shader.PropertyToID("_Ghost3");
+        private static readonly int ArcId = Shader.PropertyToID("_Arc");
+        private static readonly int Arc2Id = Shader.PropertyToID("_Arc2");
+        private static readonly int StickId = Shader.PropertyToID("_Stick");
+        private static readonly int DustId = Shader.PropertyToID("_Dust");
+        private static readonly int DustAId = Shader.PropertyToID("_DustA");
+        private static readonly int DustBId = Shader.PropertyToID("_DustB");
+        private static readonly Vector4[] dustA = new Vector4[Settings.DustLayers], dustB = new Vector4[Settings.DustLayers];
+
+        internal static bool Disabled, RedDotDisabled, UnmarkedRedDotDisabled;
+        private static AssetBundle bundle;
+        private static Material material;
+        private static RenderTexture copy, bright, ghosts;
+
+        private static RenderTexture brightPow, ghostSrc;
+
+        private static RenderTexture vigW, vigB, vigD;
+        private static float vigK;
+        private static Renderer vigLens;
+        private static int nextVigReadback;
+        private static bool vigReady;
+
+        private static readonly float[] vigBase = new float[VigBaseBins];
+
+        private static readonly Dictionary<Renderer, float> scopeShown = new Dictionary<Renderer, float>();
+        private static readonly Vector4[] vigBaseVectors = new Vector4[VigBaseBins / 4];
+        private static bool vigBaseValid;
+        private static float lastShift = 99f;
+
+        private static Material nativeMaterial;
+        private static bool warnedCopy;
+
+        private static Renderer cachedLens;
+        private static bool cachedSkipDigital;
+        private static bool cachedAllowed;
+        private static Vector3 center, axisU, axisV, axisN;
+        private static float radius;
+
+        private static int stateFrame = -1;
+        private static Renderer stateLens;
+        private static float lastSeen, zoom = 1f;
+        private static Vector2 baseline;
+
+        internal static void Record(SSAAPropagator ssaa, CommandBuffer command)
+        {
+            Renderer lens = LensHook.Lens(ssaa);
+            Camera camera = LensHook.Camera(ssaa);
+            RenderTexture[] targets = LensHook.HdrTargets(ssaa);
+            RenderTexture depth = LensHook.Depth(ssaa);
+            if (command == null || lens == null || camera == null || targets == null || targets.Length == 0) return;
+            RenderTexture target = targets[0];
+            if (target == null || depth == null || !Describe(lens)) return;
+            if (target.antiAliasing > 1 || SystemInfo.copyTextureSupport == CopyTextureSupport.None)
+            {
+                if (!warnedCopy)
+                {
+                    warnedCopy = true;
+                    Plugin.Log.LogWarning("[ScopeLens] skipped: the lens target cannot be copied (MSAA or no CopyTexture support)");
+                }
+                return;
+            }
+            EnsureMaterial();
+            EnsureCopy(target);
+            nativeMaterial = LensHook.NativeMaterial(ssaa);
+            Texture camTex = Shader.GetGlobalTexture(CamTexId);
+
+            bool ghostsUse = Settings.GhostsHiddenInShadow.Value > 0f &&
+                (Settings.GhostStrength.Value > 0f || Settings.Ghost2Strength.Value > 0f || Settings.Ghost3Strength.Value > 0f);
+            vigReady = (Settings.EdgeFollowsShadow.Value > 0f || ghostsUse) && nativeMaterial != null && camTex != null;
+            if (lens != vigLens) { vigLens = lens; vigK = 0f; nextVigReadback = 0; vigBaseValid = false; }
+            if (!scopeShown.ContainsKey(lens)) RecallScope(lens);
+
+            if (!scopeShown.ContainsKey(lens)) return;
+            ApplyPictureFit(lens);
+            UpdateMaterial(lens, camera);
+
+            command.BeginSample("Scope Lens Effects");
+            command.SetGlobalFloat(DotWideId, 1f);
+            command.CopyTexture(target, 0, 0, copy, 0, 0);
+
+            command.GenerateMips(copy);
+            if (vigReady) RecordGameShadow(command, lens, target, camTex);
+
+            bool reticle = false;
+            try { reticle = RecordScopeReticle(command, lens, target, camTex); }
+            catch (Exception error) { FailScopeReticle(error); }
+            material.SetVector(ReticleInfoId, new Vector4(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value), reticle ? 1f : 0f, reticle ? 1f : 0f, 0f));
+            RecordChain(command, lens, camera, target, new RenderTargetIdentifier(depth), depth);
+            if (reticle)
+            {
+                command.ReleaseTemporaryRT(ReticleId);
+                command.ReleaseTemporaryRT(ReticleMaxAId);
+                command.ReleaseTemporaryRT(ReticleMaxBId);
+            }
+            if (vigReady)
+            {
+                command.ReleaseTemporaryRT(VigAId);
+                command.ReleaseTemporaryRT(VigBlurId);
+            }
+            command.EndSample("Scope Lens Effects");
+        }
+
+        internal const string ScopeSample = "Scope Lens Effects", DotSample = "Scope Lens Effects (red dot)",
+            ReticleSample = "Scope Lens Effects (scope reticle)";
+        private static EFT.CameraControl.OpticRetrice retrice;
+        private static Camera retriceCamera;
+        private static CommandBuffer retriceBuffer;
+        private static RenderTexture scopeReticle;
+        private static int scopeReticleFrame = -100, scopeRecordFrame = -100;
+        private static float nextRetriceSearch;
+        private static bool retriceHooked, scopeReticleDisabled;
+        private static readonly int RetriceScaleId = Shader.PropertyToID("_Scale");
+        private static readonly int RetriceProjId = Shader.PropertyToID("_NonJitteredProj");
+        private static readonly HashSet<Renderer> notedScopeReticle = new HashSet<Renderer>();
+
+        private static void FailScopeReticle(Exception error)
+        {
+            if (scopeReticleDisabled) return;
+            scopeReticleDisabled = true;
+            Plugin.Log.LogWarning($"[ScopeLens] scope reticle light could not be taken out ({error.GetType().Name}: {error.Message}); " +
+                "turned off for this session, the other effects carry on");
+        }
+
+        private static bool RecordScopeReticle(CommandBuffer command, Renderer lens, RenderTexture target, Texture camTex)
+        {
+            scopeRecordFrame = Time.frameCount;
+            if (scopeReticleDisabled || Settings.ScopeReticleLight.Value >= 1f || nativeMaterial == null || camTex == null) return false;
+            if (retrice == null && Time.unscaledTime >= nextRetriceSearch)
+            {
+                nextRetriceSearch = Time.unscaledTime + 2f;
+                retrice = Object.FindObjectOfType<EFT.CameraControl.OpticRetrice>();
+            }
+            if (retrice == null) return false;
+            Camera scopeCamera = LensHook.RetriceCamera(retrice);
+            if (scopeCamera == null) return false;
+            if (scopeCamera != retriceCamera)
+            {
+                if (retriceCamera != null && retriceBuffer != null) retriceCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, retriceBuffer);
+                if (retriceBuffer == null) retriceBuffer = new CommandBuffer { name = "Scope Lens Effects: scope reticle alone" };
+                retriceBuffer.Clear();
+                scopeCamera.AddCommandBuffer(CameraEvent.AfterEverything, retriceBuffer);
+                retriceCamera = scopeCamera;
+                Plugin.Log.LogInfo($"[ScopeLens] scope reticle: drawn alone on the scope camera '{scopeCamera.name}' after the game's own reticle draw");
+            }
+            if (!retriceHooked)
+            {
+                Camera.onPreCull += RetricePreCull;
+                retriceHooked = true;
+            }
+
+            if (scopeReticle == null || !scopeReticle.IsCreated() || Time.frameCount - scopeReticleFrame > 2) return false;
+            command.GetTemporaryRT(ReticleId, target.width, target.height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+            command.SetRenderTarget(new RenderTargetIdentifier(ReticleId));
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.SetGlobalTexture(CamTexId, scopeReticle);
+            command.DrawRenderer(lens, nativeMaterial);
+            command.SetGlobalTexture(CamTexId, camTex);
+            command.SetGlobalTexture(ReticleId, new RenderTargetIdentifier(ReticleId));
+
+            command.GetTemporaryRT(ReticleMaxAId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+            command.GetTemporaryRT(ReticleMaxBId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+            command.SetGlobalTexture(ReticleMaxSrcId, new RenderTargetIdentifier(ReticleId));
+            command.SetGlobalVector(ReticleMaxDirId, new Vector4(1f, 0f, 0f, 0f));
+            command.SetRenderTarget(new RenderTargetIdentifier(ReticleMaxAId));
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, ReticleMaxPass);
+            command.SetGlobalTexture(ReticleMaxSrcId, new RenderTargetIdentifier(ReticleMaxAId));
+            command.SetGlobalVector(ReticleMaxDirId, new Vector4(0f, 1f, 0f, 0f));
+            command.SetRenderTarget(new RenderTargetIdentifier(ReticleMaxBId));
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, ReticleMaxPass);
+            command.SetGlobalTexture(ReticleMaxId, new RenderTargetIdentifier(ReticleMaxBId));
+            if (notedScopeReticle.Add(lens))
+            {
+                SkinnedMeshRenderer mesh = LensHook.RetriceRenderer(retrice);
+                Material reticleMaterial = LensHook.RetriceMaterial(retrice);
+                Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': reticle light taken out of the effects " +
+                    $"({(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value)) * 100f:0} %; reticle " +
+                    $"'{(mesh != null && mesh.sharedMesh != null ? mesh.sharedMesh.name : "none")}', material '{(reticleMaterial != null ? reticleMaterial.name : "none")}' " +
+                    $"shader '{(reticleMaterial != null && reticleMaterial.shader != null ? reticleMaterial.shader.name : "none")}', scope picture {scopeReticle.width}x{scopeReticle.height})");
+            }
+            return true;
+        }
+
+        private static void RetricePreCull(Camera camera)
+        {
+            if (camera == null || camera != retriceCamera || retriceBuffer == null) return;
+            try
+            {
+                retriceBuffer.Clear();
+                if (scopeReticleDisabled || retrice == null || Time.frameCount - scopeRecordFrame > 2 || Settings.ScopeReticleLight.Value >= 1f) return;
+                SkinnedMeshRenderer mesh = LensHook.RetriceRenderer(retrice);
+                Material reticleMaterial = LensHook.RetriceMaterial(retrice);
+                if (!LensHook.RetriceCanUpdate(retrice) || mesh == null || mesh.sharedMesh == null || reticleMaterial == null || !mesh.gameObject.activeInHierarchy) return;
+                Texture camTex = Shader.GetGlobalTexture(CamTexId);
+                int width = camTex != null ? camTex.width : camera.pixelWidth, height = camTex != null ? camTex.height : camera.pixelHeight;
+                if (width <= 0 || height <= 0) return;
+                if (scopeReticle == null || scopeReticle.width != width || scopeReticle.height != height || !scopeReticle.IsCreated())
+                {
+                    if (scopeReticle != null) { scopeReticle.Release(); Object.Destroy(scopeReticle); }
+                    scopeReticle = new RenderTexture(width, height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                    {
+                        name = "Scope Lens Scope Reticle Alone",
+                        filterMode = FilterMode.Bilinear,
+                        hideFlags = HideFlags.HideAndDontSave,
+                    };
+                    scopeReticle.Create();
+                }
+                retriceBuffer.BeginSample(ReticleSample);
+                retriceBuffer.SetRenderTarget(scopeReticle);
+                retriceBuffer.ClearRenderTarget(false, true, Color.clear);
+                retriceBuffer.SetViewProjectionMatrices(camera.worldToCameraMatrix, camera.projectionMatrix);
+                retriceBuffer.SetGlobalFloat(RetriceScaleId, LensHook.RetriceScale(retrice));
+                retriceBuffer.SetGlobalMatrix(RetriceProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
+                retriceBuffer.DrawRenderer(mesh, reticleMaterial, 0, 0);
+                retriceBuffer.EndSample(ReticleSample);
+                scopeReticleFrame = Time.frameCount;
+            }
+            catch (Exception error)
+            {
+                FailScopeReticle(error);
+            }
+        }
+
+        private static void ReleaseScopeReticle()
+        {
+            if (retriceHooked) { Camera.onPreCull -= RetricePreCull; retriceHooked = false; }
+            if (retriceCamera != null && retriceBuffer != null) retriceCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, retriceBuffer);
+            retriceCamera = null;
+            if (retriceBuffer != null) { retriceBuffer.Release(); retriceBuffer = null; }
+            if (scopeReticle != null) { scopeReticle.Release(); Object.Destroy(scopeReticle); scopeReticle = null; }
+            retrice = null;
+        }
+
+        private static void RecordChain(CommandBuffer command, Renderer lens, Camera camera, RenderTexture target,
+            RenderTargetIdentifier depthId, RenderTexture depthTexture)
+        {
+            const bool mips = true, maps = true;
+
+            command.SetGlobalVector(SteadyId, Vector4.zero);
+            command.SetRenderTarget(new RenderTargetIdentifier(bright), depthId);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, 1);
+            if (mips) command.GenerateMips(bright);
+            float lensPixels = LensPixels(lens, camera, target);
+            int slot = Settings.RedDotActive ? 1 : 0;
+
+            bool steady = RecordSteady(slot, command, lens, target, depthId, lensPixels, mips);
+
+            bool lights = LightFadeFor(slot, command, depthId) > 0f;
+            material.SetFloat(ReadRimId, scopeShown.TryGetValue(lens, out float eyepieceEdge) ? ReadRimFor(eyepieceEdge, lensPixels) : DefaultReadRim);
+            bool arcs = Settings.RimArcStrength.Value > 0f || (Settings.GhostRimArc.Value > 0f && Settings.GhostStrength.Value > 0f);
+            bool anyGhost = Settings.GhostStrength.Value > 0f || Settings.Ghost2Strength.Value > 0f || Settings.Ghost3Strength.Value > 0f;
+            float arcBoost = arcs ? Settings.RimArcSmallLightBoost.Value : 0f;
+            float ghostBoost = anyGhost ? Settings.GhostSmallLightBoost.Value : 0f;
+
+            if ((arcBoost > 0f || ghostBoost > 0f) && lights)
+            {
+                EnsureBoostTextures(target);
+                command.SetGlobalVector(PowKId, new Vector4(arcBoost > 0f ? ArcPower() : 1f, ghostBoost > 0f ? GhostPower() : 1f, 0f, 0f));
+                command.SetRenderTarget(new RenderTargetIdentifier(brightPow), depthId);
+                command.ClearRenderTarget(false, true, Color.clear);
+                command.DrawRenderer(lens, material, 0, 15);
+                if (mips) command.GenerateMips(brightPow);
+                command.SetGlobalTexture(BrightPowId, brightPow);
+            }
+            else
+            {
+                command.SetGlobalTexture(BrightPowId, bright);
+            }
+
+            if (ghostBoost > 0f && maps && lights)
+            {
+                float k = GhostPower();
+                command.SetGlobalVector(PowSelectId, new Vector4(0f, 1f, 0f, 0f));
+                RecordBlurMap(command, lens, target, lensPixels, 7,
+                    new Vector4(GhostLiftSigma, GhostLiftSigma, GhostLiftSigma, GhostLiftSigma / Mathf.Sqrt(k)), GhostLiftAId, GhostLiftBId,
+                    RenderTextureFormat.ARGBFloat);
+                RecordLift(command, lens, new Vector4(k, GhostBoostLevel * ghostBoost, GhostLiftSigma, 1f + GhostBoostMaxLift * ghostBoost),
+                    GhostLiftAId, GhostLiftBId);
+                command.SetGlobalTexture(GhostLiftId, GhostLiftBId);
+                command.SetRenderTarget(new RenderTargetIdentifier(ghostSrc), depthId);
+                command.ClearRenderTarget(false, true, Color.clear);
+                command.DrawRenderer(lens, material, 0, 17);
+                if (mips) command.GenerateMips(ghostSrc);
+                command.ReleaseTemporaryRT(GhostLiftAId);
+                command.ReleaseTemporaryRT(GhostLiftBId);
+                command.SetGlobalTexture(GhostSrcId, ghostSrc);
+            }
+            else
+            {
+                command.SetGlobalTexture(GhostSrcId, bright);
+            }
+
+            if (lights)
+            {
+                command.SetRenderTarget(new RenderTargetIdentifier(ghosts), depthId);
+                command.ClearRenderTarget(false, true, Color.clear);
+                command.DrawRenderer(lens, material, 0, 2);
+                if (mips) command.GenerateMips(ghosts);
+            }
+            bool dustLight = DustOn() && maps && lights;
+            arcs = arcs && maps && lights;
+            if (dustLight)
+            {
+                float sigma = 0.5f * Mathf.Max(Settings.DustReach.Value, 0.01f);
+                bool boost = Settings.DustSmallLightBoost.Value > 0f;
+                float sigmaPower = sigma / Mathf.Sqrt(DustPower());
+                RecordBlurMap(command, lens, target, lensPixels, 3, new Vector4(sigma, sigma, sigma, sigmaPower), LightAId, LightBId,
+                    boost ? RenderTextureFormat.ARGBFloat : RenderTextureFormat.ARGBHalf);
+                command.SetGlobalTexture(LightId, LightAId);
+            }
+            if (arcs)
+            {
+                float sigma = ArcSigma();
+                command.SetGlobalFloat(ArcSigmaId, sigma);
+                if (arcBoost > 0f)
+                {
+                    float k = ArcPower();
+                    command.SetGlobalVector(PowSelectId, new Vector4(1f, 0f, 0f, 0f));
+                    RecordBlurMap(command, lens, target, lensPixels, 7, new Vector4(sigma, sigma, sigma, sigma / Mathf.Sqrt(k)), ArcAId, ArcBId,
+                        RenderTextureFormat.ARGBFloat);
+                    RecordLift(command, lens, new Vector4(k, ArcBoostLevel * arcBoost, sigma, 1e6f), ArcAId, ArcBId);
+                    command.SetGlobalTexture(ArcLightId, ArcBId);
+                }
+                else
+                {
+                    command.SetGlobalVector(PowSelectId, Vector4.zero);
+                    RecordBlurMap(command, lens, target, lensPixels, 7, new Vector4(sigma, sigma, sigma, sigma), ArcAId, ArcBId);
+                    command.SetGlobalTexture(ArcLightId, ArcAId);
+                }
+            }
+            float stickLight = StickLight(), stickGhost = StickGhost();
+            bool cover = (stickLight > 0f || stickGhost > 0f) && maps && lights;
+            if (cover)
+            {
+                RecordBlurMap(command, lens, target, lensPixels, 6, new Vector4(StickSigma * stickLight, StickSigma * stickGhost, 0f, 0f), CoverAId, CoverBId);
+                command.SetGlobalTexture(CoverId, CoverAId);
+            }
+            command.SetRenderTarget(new RenderTargetIdentifier(target), depthId);
+            command.DrawRenderer(lens, material, 0, 0);
+            if (dustLight)
+            {
+                command.ReleaseTemporaryRT(LightAId);
+                command.ReleaseTemporaryRT(LightBId);
+            }
+            if (cover)
+            {
+                command.ReleaseTemporaryRT(CoverAId);
+                command.ReleaseTemporaryRT(CoverBId);
+            }
+            if (arcs)
+            {
+                command.ReleaseTemporaryRT(ArcAId);
+                command.ReleaseTemporaryRT(ArcBId);
+            }
+            if (steady)
+            {
+                command.ReleaseTemporaryRT(SteadyAId);
+                command.ReleaseTemporaryRT(SteadyBId);
+            }
+            command.SetGlobalVector(SteadyId, Vector4.zero);
+        }
+
+        private static readonly Dictionary<string, Vector2[]> dustOffsetsByKey = new Dictionary<string, Vector2[]>();
+        private static object dustWorld;
+        private static int dustRaid, dustLayoutFor = -1;
+        private static bool dustEachRaidFor;
+        private static readonly System.Random dustRaidRandom = new System.Random();
+
+        private static uint Fnv(string text)
+        {
+            uint h = 2166136261;
+            foreach (char ch in text) { h ^= ch; h *= 16777619; }
+            return h;
+        }
+
+        internal static void WatchRaid()
+        {
+            try
+            {
+                object world = Singleton<GameWorld>.Instantiated ? Singleton<GameWorld>.Instance : null;
+                if (world == null) { dustWorld = null; return; }
+                if (ReferenceEquals(world, dustWorld)) return;
+                dustWorld = world;
+                dustRaid = dustRaidRandom.Next(1, int.MaxValue);
+                dustOffsetsByKey.Clear();
+                if (DustEachRaid)
+                    Plugin.Log.LogInfo($"[ScopeLens] new raid / hideout visit ({world.GetType().Name}): every scope and red dot gets a new dust placement (raid number {dustRaid})");
+            }
+            catch (Exception) { }
+        }
+
+        private static bool DustEachRaid => true;
+
+        private static Vector2[] DustOffsets(Renderer lens, int layout)
+        {
+            bool eachRaid = DustEachRaid;
+            WatchRaid();
+            if (layout != dustLayoutFor || eachRaid != dustEachRaidFor)
+            {
+                dustLayoutFor = layout;
+                dustEachRaidFor = eachRaid;
+                dustOffsetsByKey.Clear();
+                Plugin.Log.LogInfo($"[ScopeLens] dust layout {layout}" + (eachRaid ? ", new placement per scope each raid" : layout == 0 ? " (original placement)" : ": every layer's specks in new places"));
+            }
+            string key = eachRaid && lens != null ? ScopeKey(lens) : "";
+            if (dustOffsetsByKey.TryGetValue(key, out Vector2[] known)) return known;
+            var offsets = new Vector2[Settings.DustLayers];
+            if (eachRaid || layout != 0)
+            {
+                int seed = eachRaid ? unchecked((int)(Fnv(key) ^ ((uint)dustRaid * 2654435761u)) + layout * 7919 + 17) : unchecked(layout * 7919 + 17);
+                var random = new System.Random(seed);
+                for (int i = 0; i < Settings.DustLayers; i++)
+                    offsets[i] = new Vector2((float)(random.NextDouble() * 64.0), (float)(random.NextDouble() * 64.0));
+            }
+            dustOffsetsByKey[key] = offsets;
+            return offsets;
+        }
+
+        private static bool DustOn()
+        {
+            if (Settings.DustVisibility.Value <= 0f) return false;
+            for (int i = 0; i < Settings.DustLayers; i++)
+                if (Settings.DustOpacity[i].Value > 0f && Settings.DustAmount[i].Value > 0f) return true;
+            return false;
+        }
+
+        private static void RecordGameShadow(CommandBuffer command, Renderer lens, RenderTexture target, Texture camTex)
+        {
+            EnsureVignette(target);
+            command.SetGlobalTexture(CamTexId, Texture2D.whiteTexture);
+            command.SetRenderTarget(vigW);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, nativeMaterial);
+            command.SetGlobalTexture(CamTexId, Texture2D.blackTexture);
+            command.SetRenderTarget(vigB);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, nativeMaterial);
+            command.SetGlobalTexture(CamTexId, camTex);
+
+            command.SetGlobalTexture(VigWId, vigW);
+            command.SetGlobalTexture(VigBId, vigB);
+            command.SetGlobalVector(LightLevelId, new Vector4(2f, 0f, 1f / vigD.width, 1f / vigD.height));
+            command.SetGlobalFloat(LightWideId, 1.25f);
+            command.SetRenderTarget(vigD);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, 8);
+            command.GenerateMips(vigD);
+            if (Time.frameCount >= nextVigReadback)
+            {
+                nextVigReadback = Time.frameCount + 10;
+                bool aligned = lastShift < AlignedShift;
+                command.RequestAsyncReadback(vigD, 1, request => OnShadowReadback(request, aligned));
+            }
+
+            command.SetGlobalVector(BlurSigmaId, new Vector4(VigSigma, VigSigma, VigSigma, VigSigma));
+            command.GetTemporaryRT(VigAId, vigD.width, vigD.height, 0, FilterMode.Bilinear, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+            command.GetTemporaryRT(VigBlurId, vigD.width, vigD.height, 0, FilterMode.Bilinear, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
+            command.SetGlobalTexture(LightSrcId, vigD);
+            command.SetRenderTarget(VigAId);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, 4);
+            command.SetGlobalTexture(LightSrcId, VigAId);
+            command.SetRenderTarget(VigBlurId);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, 5);
+            command.SetGlobalTexture(VigMapId, VigBlurId);
+        }
+
+        private static void OnShadowReadback(AsyncGPUReadbackRequest request, bool aligned)
+        {
+            try
+            {
+                if (request.hasError || request.layerCount < 1) return;
+                int width = request.width, height = request.height;
+
+                var data = request.GetData<ushort>();
+                if (data.Length < width * height * 2) return;
+                float max = 0f, area = 0f, sx = 0f, sy = 0f;
+                for (int y = 0; y < height; y++)
+                    for (int x = 0; x < width; x++)
+                    {
+                        int i = (y * width + x) * 2;
+                        float cover = Mathf.HalfToFloat(data[i + 1]);
+                        if (!(cover > 0f)) continue;
+                        area += cover; sx += cover * (x + 0.5f); sy += cover * (y + 0.5f);
+                        if (cover <= 0.6f) continue;
+                        float value = Mathf.HalfToFloat(data[i]) / cover;
+                        if (!float.IsNaN(value) && value > max) max = value;
+                    }
+                vigK = Mathf.Max(max, vigK * 0.97f);
+                if (!aligned || area < 20f || vigK <= 1e-4f) return;
+
+                float cx = sx / area, cy = sy / area, lensRadius = Mathf.Sqrt(area / Mathf.PI);
+                var sum = new float[VigBaseBins];
+                var count = new float[VigBaseBins];
+                for (int y = 0; y < height; y++)
+                    for (int x = 0; x < width; x++)
+                    {
+                        int i = (y * width + x) * 2;
+                        float cover = Mathf.HalfToFloat(data[i + 1]);
+                        if (!(cover > 0.6f)) continue;
+                        float rr = new Vector2(x + 0.5f - cx, y + 0.5f - cy).magnitude / lensRadius;
+                        int bin = Mathf.Clamp(Mathf.RoundToInt(rr * (VigBaseBins - 1)), 0, VigBaseBins - 1);
+                        sum[bin] += Mathf.HalfToFloat(data[i]) / cover / vigK;
+                        count[bin] += 1f;
+                    }
+                float previous = 1f;
+                for (int b = 0; b < VigBaseBins; b++)
+                {
+                    float value = count[b] > 0f ? Mathf.Clamp(sum[b] / count[b], 0.05f, 1f) : previous;
+                    vigBase[b] = vigBaseValid ? Mathf.Lerp(vigBase[b], value, 0.5f) : value;
+                    previous = value;
+                }
+                vigBaseValid = true;
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning("[ScopeLens] game shadow readback failed: " + error.Message);
+            }
+        }
+        private static void EnsureVignette(RenderTexture target)
+        {
+            int halfW = Mathf.Max(1, target.width / 2), halfH = Mathf.Max(1, target.height / 2);
+            int quarterW = Mathf.Max(1, target.width / 4), quarterH = Mathf.Max(1, target.height / 4);
+            if (vigW != null && vigW.width == halfW && vigW.height == halfH) return;
+            ReleaseVignette();
+            vigW = NewShadowTexture("Scope Lens Game Shadow White", halfW, halfH, false, RenderTextureFormat.RHalf);
+            vigB = NewShadowTexture("Scope Lens Game Shadow Black", halfW, halfH, false, RenderTextureFormat.RHalf);
+            vigD = NewShadowTexture("Scope Lens Game Shadow", quarterW, quarterH, true, RenderTextureFormat.RGHalf);
+        }
+
+        private static RenderTexture NewShadowTexture(string name, int width, int height, bool mips, RenderTextureFormat format)
+        {
+            var texture = new RenderTexture(width, height, 0, format, RenderTextureReadWrite.Linear)
+            {
+                name = name,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                useMipMap = mips,
+                autoGenerateMips = false,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            texture.Create();
+            return texture;
+        }
+
+        private static void ReleaseVignette()
+        {
+            foreach (var texture in new[] { vigW, vigB, vigD })
+                if (texture != null) { texture.Release(); Object.Destroy(texture); }
+            vigW = vigB = vigD = null;
+        }
+
+        private static float ArcSigma()
+        {
+            float half = Mathf.Max(Settings.RimArcLength.Value, Settings.GhostRimArcLength.Value) * 0.5f * Mathf.Deg2Rad;
+            return Mathf.Max(0.11f, 0.95f * half / 4f / 1.5f);
+        }
+
+        private const float StickSigma = 0.25f;
+
+        private static float StickLight()
+        {
+            return Settings.RimArcStrength.Value > 0f ? Settings.RimArcStick.Value : 0f;
+        }
+
+        private static float StickGhost()
+        {
+            return Settings.GhostRimArc.Value > 0f && Settings.GhostStrength.Value > 0f ? Settings.GhostRimArcStick.Value : 0f;
+        }
+
+        private static float DustPower() => 1f + 3f * Settings.DustSmallLightBoost.Value;
+
+        private static float ArcPower() => 1f + 3f * Settings.RimArcSmallLightBoost.Value;
+        private static float GhostPower() => 1f + 3f * Settings.GhostSmallLightBoost.Value;
+
+        internal const float ArcBoostLevel = 0.4f, GhostBoostLevel = 1f, GhostBoostMaxLift = 15f;
+        private const float GhostLiftSigma = 0.05f;
+
+        private static void RecordLift(CommandBuffer command, Renderer lens, Vector4 lift, int source, int destination)
+        {
+            command.SetGlobalVector(LiftId, lift);
+            command.SetGlobalTexture(LightSrcId, source);
+            command.SetRenderTarget(destination);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, 16);
+        }
+
+        internal const float DustBoostLevel = 0.2f;
+
+        private static Vector2Int RecordBlurMap(CommandBuffer command, Renderer lens, RenderTexture target, float lensPixels,
+            int downPass, Vector4 sigma, int idA, int idB, RenderTextureFormat format = RenderTextureFormat.ARGBHalf)
+        {
+            float narrow = float.MaxValue, wide = 0f;
+            for (int c = 0; c < 4; c++)
+                if (sigma[c] > 0f) { narrow = Mathf.Min(narrow, sigma[c]); wide = Mathf.Max(wide, sigma[c]); }
+            if (wide <= 0f) narrow = wide = 0.01f;
+            int scale = Mathf.Clamp(Mathf.NextPowerOfTwo(Mathf.Max(1, Mathf.CeilToInt(narrow * lensPixels / 6f))), 2, 64);
+            int width = Mathf.Max(1, (target.width + scale - 1) / scale), height = Mathf.Max(1, (target.height + scale - 1) / scale);
+            command.SetGlobalVector(LightLevelId, new Vector4(Mathf.Log(scale, 2f), 0f, 1f / width, 1f / height));
+            command.SetGlobalFloat(LightWideId, 1f + 3f * wide + 0.05f);
+            command.SetGlobalVector(BlurSigmaId, sigma);
+            command.GetTemporaryRT(idA, width, height, 0, FilterMode.Bilinear, format, RenderTextureReadWrite.Linear);
+            command.GetTemporaryRT(idB, width, height, 0, FilterMode.Bilinear, format, RenderTextureReadWrite.Linear);
+            command.SetRenderTarget(idA);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, downPass);
+            command.SetGlobalTexture(LightSrcId, idA);
+            command.SetRenderTarget(idB);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, 4);
+            command.SetGlobalTexture(LightSrcId, idB);
+            command.SetRenderTarget(idA);
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.DrawRenderer(lens, material, 0, 5);
+            return new Vector2Int(width, height);
+        }
+
+        private static Material snapNoSmear, snapNoWarp;
+
+        private static float LensPixels(Renderer lens, Camera camera, RenderTexture target)
+        {
+            Matrix4x4 m = lens.localToWorldMatrix;
+            Vector3 c = camera.WorldToViewportPoint(m.MultiplyPoint3x4(center));
+            Vector3 a = camera.WorldToViewportPoint(m.MultiplyPoint3x4(center + axisU * radius));
+            Vector3 b = camera.WorldToViewportPoint(m.MultiplyPoint3x4(center + axisV * radius));
+            float ra = new Vector2((a.x - c.x) * target.width, (a.y - c.y) * target.height).magnitude;
+            float rb = new Vector2((b.x - c.x) * target.width, (b.y - c.y) * target.height).magnitude;
+            float pixels = Mathf.Max(ra, rb);
+            return float.IsNaN(pixels) || float.IsInfinity(pixels) || pixels < 4f ? target.height * 0.15f : pixels;
+        }
+
+        private static bool Describe(Renderer lens)
+        {
+            bool skipDigital = Settings.SkipDigital.Value;
+            if (lens == cachedLens && skipDigital == cachedSkipDigital) return cachedAllowed;
+            cachedLens = lens;
+            cachedSkipDigital = skipDigital;
+            bool allowed = true;
+            string reason = null;
+            if (allowed && skipDigital && IsDigital(lens))
+            {
+                allowed = false;
+                reason = "night vision / thermal scope";
+            }
+            string scope = lens.name;
+            for (Transform t = lens.transform; t != null; t = t.parent)
+                if (t.name.StartsWith("scope_", StringComparison.OrdinalIgnoreCase)) { scope = t.name; break; }
+
+            MeshFilter filterComponent = lens.GetComponent<MeshFilter>();
+            RepairMissingLensMesh(lens, filterComponent);
+            Mesh mesh = filterComponent != null ? filterComponent.sharedMesh : null;
+            if (mesh == null && lens is SkinnedMeshRenderer skinned) mesh = skinned.sharedMesh;
+            Bounds bounds = mesh != null ? mesh.bounds : lens.localBounds;
+            Vector3 size = bounds.size;
+            int thin = size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
+            axisN = thin == 0 ? Vector3.right : thin == 1 ? Vector3.up : Vector3.forward;
+            axisU = thin == 0 ? Vector3.up : Vector3.right;
+            axisV = thin == 2 ? Vector3.up : Vector3.forward;
+            radius = 0.5f * Mathf.Min(Vector3.Dot(size, axisU), Vector3.Dot(size, axisV));
+            center = bounds.center;
+            baseCenter = center;
+            baseRadius = radius;
+            lensAspect = radius > 1e-5f ? 0.5f * Mathf.Max(Vector3.Dot(size, axisU), Vector3.Dot(size, axisV)) / radius : 1f;
+            cachedAllowed = allowed && radius > 1e-5f;
+
+            Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{scope}' | effect {(cachedAllowed ? "on" : "off (" + (reason ?? "no lens disc") + ")")} | " +
+                $"mesh size {size.x:0.0000} x {size.y:0.0000} x {size.z:0.0000}, radius {radius:0.0000}");
+            return cachedAllowed;
+        }
+
+        private static readonly HashSet<Renderer> lensRepairTried = new HashSet<Renderer>();
+
+        private static void RepairMissingLensMesh(Renderer lens, MeshFilter filter)
+        {
+            if (filter == null || filter.sharedMesh != null || !lensRepairTried.Add(lens)) return;
+            try
+            {
+                Transform parent = lens.transform.parent;
+                MeshFilter donor = null;
+                if (parent != null)
+                {
+                    foreach (MeshFilter candidate in parent.GetComponentsInChildren<MeshFilter>(true))
+                    {
+                        if (candidate == filter || candidate.sharedMesh == null) continue;
+                        string n = candidate.name.Replace(" ", "").ToLowerInvariant();
+                        if (n.Contains("backlens")) { donor = candidate; break; }
+                    }
+                }
+                if (donor == null)
+                {
+                    Plugin.Log.LogWarning($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}' has no mesh (the scope picture cannot show) " +
+                        "and no back lens part was found beside it to borrow one from; left as it is");
+                    return;
+                }
+                filter.sharedMesh = donor.sharedMesh;
+                lens.transform.localScale = donor.transform.localScale;
+                Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}' had no mesh (its scope picture was black): " +
+                    $"gave it the mesh '{donor.sharedMesh.name}' and scale {donor.transform.localScale} of '{donor.name}', as the working variants have");
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens] lens '{lens.name}': the missing lens mesh could not be filled in ({error.Message})");
+            }
+        }
+
+        private const float EdgeFloor = 0.3f;
+        private const float ArcEdgeGap = 0.01f;
+
+        private static RenderTexture seenTexture;
+
+        private const float NonRoundAspect = 1.1f;
+        private const string FitMethod = "2";
+
+        private static readonly Vector3 NoFit = new Vector3(0f, 0f, 1f);
+
+        private static readonly Dictionary<Renderer, Vector3> pictureFits = new Dictionary<Renderer, Vector3>();
+        private static Vector3 baseCenter;
+        private static float baseRadius, lensAspect = 1f;
+
+        private static void ApplyPictureFit(Renderer lens)
+        {
+            Vector3 fit = pictureFits.TryGetValue(lens, out Vector3 f) ? f : NoFit;
+            center = baseCenter + (axisU * fit.x + axisV * fit.y) * baseRadius;
+            radius = baseRadius * fit.z;
+        }
+
+        private static Vector3 CircleThrough(List<Vector2> pts)
+        {
+            double sxx = 0, sxy = 0, syy = 0, sx = 0, sy = 0, sz = 0, sxz = 0, syz = 0, n = pts.Count;
+            foreach (Vector2 p in pts)
+            {
+                double x = p.x, y = p.y, z = x * x + y * y;
+                sxx += x * x; sxy += x * y; syy += y * y; sx += x; sy += y; sz += z; sxz += x * z; syz += y * z;
+            }
+
+            double[,] m = { { sxx, sxy, sx, -sxz }, { sxy, syy, sy, -syz }, { sx, sy, n, -sz } };
+            for (int c = 0; c < 3; c++)
+            {
+                int piv = c;
+                for (int r = c + 1; r < 3; r++) if (Math.Abs(m[r, c]) > Math.Abs(m[piv, c])) piv = r;
+                for (int k = 0; k < 4; k++) { double t = m[c, k]; m[c, k] = m[piv, k]; m[piv, k] = t; }
+                if (Math.Abs(m[c, c]) < 1e-12) return NoFit;
+                for (int r = 0; r < 3; r++)
+                {
+                    if (r == c) continue;
+                    double f = m[r, c] / m[c, c];
+                    for (int k = 0; k < 4; k++) m[r, k] -= f * m[c, k];
+                }
+            }
+            double D = m[0, 3] / m[0, 0], E = m[1, 3] / m[1, 1], F = m[2, 3] / m[2, 2];
+            double cx = -D / 2, cy = -E / 2, rr = cx * cx + cy * cy - F;
+            return rr > 0 ? new Vector3((float)cx, (float)cy, (float)Math.Sqrt(rr)) : NoFit;
+        }
+
+        private const float FittedArcCap = 1.08f, FittedEdgeMax = 1.1f, FittedArcGap = 0.03f;
+
+        private static float ArcRimFor(float lightEnd, bool fitted = false)
+        {
+            return fitted ? Mathf.Min(FittedArcCap, lightEnd - FittedArcGap) : Mathf.Min(SafeRadius, lightEnd - ArcEdgeGap);
+        }
+
+        private static bool IsFitted(Renderer lens)
+        {
+            return lens != null && pictureFits.TryGetValue(lens, out Vector3 fit) && fit != NoFit;
+        }
+
+        internal const float DefaultReadRim = 0.94f;
+        private static float ReadRimFor(float eyepieceEdge, float lensPixels)
+        {
+            return Mathf.Min(SafeRadius, eyepieceEdge - 0.006f - 2.5f / Mathf.Max(lensPixels, 20f));
+        }
+
+        private static readonly float[] LensPulls = { 0.0001f, 0.001f, 0.004f, 0.008f, 0.015f };
+        private static readonly Dictionary<Renderer, int> lensPullStep = new Dictionary<Renderer, int>();
+
+        private static readonly HashSet<Renderer> lensPullDone = new HashSet<Renderer>();
+
+        private static float LensPullFor(Renderer lens)
+        {
+            return lensPullStep.TryGetValue(lens, out int step) && step > 0 ? LensPulls[step] : LensPulls[0];
+        }
+
+        private static readonly Dictionary<string, Vector2> knownScopes = new Dictionary<string, Vector2>();
+
+        private static readonly Dictionary<string, Vector3> knownFits = new Dictionary<string, Vector3>();
+        private static readonly Dictionary<Renderer, string> scopeKeys = new Dictionary<Renderer, string>();
+        private static readonly SortedDictionary<string, string> savedLines = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        private const string ScopeFileName = "scopes.txt";
+        private static bool scopesLoaded;
+
+        private static string[] SavedLines(string name, out string from)
+        {
+            from = "the mod";
+            using (Stream stream = typeof(LensEffect).Assembly.GetManifestResourceStream("ScopeGlassplay." + name + ".gz"))
+            {
+                if (stream == null) return null;
+                using (var gz = new System.IO.Compression.GZipStream(stream, System.IO.Compression.CompressionMode.Decompress))
+                using (var reader = new StreamReader(gz, System.Text.Encoding.UTF8))
+                    return reader.ReadToEnd().Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
+            }
+        }
+
+        private static void LoadKnownScopes()
+        {
+            if (scopesLoaded) return;
+            scopesLoaded = true;
+            try
+            {
+                string[] all = SavedLines(ScopeFileName, out string file);
+                if (all == null) return;
+                int loaded = 0, skipped = 0;
+                foreach (string line in all)
+                {
+                    if (line.Length == 0 || line[0] == '#') continue;
+                    string[] f = line.Split('\t');
+                    if (f.Length >= 3 &&
+                        float.TryParse(f[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float edge) && edge >= EdgeFloor && edge <= FittedEdgeMax &&
+                        int.TryParse(f[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int step) && step >= 0 && step < LensPulls.Length)
+                    {
+                        knownScopes[f[0]] = new Vector2(edge, step);
+
+                        if (f.Length >= 9 && f[8] == FitMethod &&
+                            float.TryParse(f[5], NumberStyles.Float, CultureInfo.InvariantCulture, out float fx) &&
+                            float.TryParse(f[6], NumberStyles.Float, CultureInfo.InvariantCulture, out float fy) &&
+                            float.TryParse(f[7], NumberStyles.Float, CultureInfo.InvariantCulture, out float fr) && fr > 0.1f)
+                            knownFits[f[0]] = new Vector3(fx, fy, fr);
+                        savedLines[f[0]] = line;
+                        loaded++;
+                    }
+                    else skipped++;
+                }
+                Plugin.Log.LogInfo($"[ScopeLens] {loaded} saved scope entries read from {file}" + (skipped > 0 ? $" ({skipped} unreadable lines skipped)" : ""));
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens] saved scope data could not be read ({error.Message}); scopes get no effect");
+            }
+        }
+
+        private static string ScopeKey(Renderer lens)
+        {
+            if (scopeKeys.TryGetValue(lens, out string key)) return key;
+            var names = new List<string>();
+            Transform t = lens.transform;
+            for (int i = 0; i < 4 && t != null; i++, t = t.parent)
+            {
+                names.Add(t.name.Replace("(Clone)", ""));
+                if (t.name.StartsWith("scope_", StringComparison.OrdinalIgnoreCase)) break;
+            }
+            MeshFilter filter = lens.GetComponent<MeshFilter>();
+            key = string.Join("/", names) + "|" + (filter != null && filter.sharedMesh != null ? filter.sharedMesh.name : "?");
+            scopeKeys[lens] = key;
+            return key;
+        }
+
+        private static void RecallScope(Renderer lens)
+        {
+            LoadKnownScopes();
+            string key = ScopeKey(lens);
+            if (!knownScopes.TryGetValue(key, out Vector2 known)) return;
+
+            bool hasFit = knownFits.TryGetValue(key, out Vector3 fit);
+            if (lensAspect > NonRoundAspect && !hasFit) return;
+            if (hasFit) pictureFits[lens] = fit;
+            int step = Mathf.Clamp((int)known.y, 0, LensPulls.Length - 1);
+            scopeShown[lens] = known.x;
+            lensPullStep[lens] = step;
+            lensPullDone.Add(lens);
+            Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': saved eyepiece edge {known.x:0.00}" +
+                (step > 0 ? $", redrawn {LensPulls[step] * 1000f:0.#} mm nearer the eye" : ""));
+        }
+
+        private static string ScopeName(Renderer lens)
+        {
+            for (Transform t = lens.transform; t != null; t = t.parent)
+                if (t.name.StartsWith("scope_", StringComparison.OrdinalIgnoreCase)) return t.name;
+            return lens.transform.parent != null ? lens.transform.parent.name : lens.name;
+        }
+
+        private static bool IsDigital(Renderer lens)
+        {
+            try
+            {
+                OpticSight own = null;
+                foreach (OpticSight sight in lens.GetComponentsInParent<OpticSight>(true))
+                    if (sight.LensRenderer == lens) { own = sight; break; }
+                if (own == null) own = lens.GetComponentInParent<OpticSight>();
+                if (own == null) return false;
+                ScopeData data = own.ScopeData != null ? own.ScopeData : own.GetComponent<ScopeData>();
+                if (data == null) return false;
+                return (data.NightVisionData != null && data.NightVisionData.NightVision)
+                    || (data.ThermalVisionData != null && data.ThermalVisionData.ThermalVision);
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning("[ScopeLens] could not read the scope's night vision / thermal flags: " + error.Message);
+                return false;
+            }
+        }
+
+        private static void SetLookUniforms(Renderer lens, Vector2 shift, bool dot)
+        {
+            material.SetTexture(CopyId, copy);
+            material.SetVector(CenterId, center);
+            material.SetVector(AxisUId, axisU);
+            material.SetVector(AxisVId, axisV);
+            material.SetFloat(RadiusId, radius);
+            material.SetVector(EyeShiftId, new Vector4(shift.x, shift.y, 1f, 0f));
+            material.SetVector(LookId, new Vector4(Settings.Distortion.Value, Settings.Fringe.Value, Settings.Smear.Value, SafeRadius));
+            material.SetVector(ShadowId, new Vector4(Settings.ShadowSoftness.Value, Settings.ShadowDarkness.Value, Settings.RimGlow.Value, RimWidth));
+            material.SetVector(GhostId, new Vector4(Settings.GhostStrength.Value, Settings.GhostSize.Value, Settings.GhostFringe.Value, Settings.GhostThreshold.Value));
+            material.SetTexture(BrightId, bright);
+            material.SetTexture(GhostTexId, ghosts);
+            material.SetVector(Ghost2Id, new Vector4(Settings.Ghost2Strength.Value, SafeRadius, Settings.Ghost2Size.Value, Settings.Ghost2Blur.Value));
+            material.SetVector(Ghost3Id, new Vector4(Settings.Ghost3Strength.Value, Settings.Ghost3Size.Value, Settings.Ghost3Blur.Value, Settings.GhostBlur.Value));
+            material.SetVector(TubeId, Vector4.zero);
+            material.SetVector(GlareId, new Vector4(Settings.VeilStrength.Value, Settings.LightFloor.Value, 0f, 0f));
+            material.SetVector(StickId, new Vector4(Settings.RimArcStick.Value, Settings.GhostRimArcStick.Value, Settings.RimArcStickBlur.Value, Settings.GhostRimArcStickBlur.Value));
+            material.SetVector(Stick2Id, new Vector4(Settings.RimArcStickStrength.Value, Settings.GhostRimArcStickStrength.Value,
+                0.5f * Mathf.Max(Settings.LightFloor.Value, 0.1f), 0f));
+            material.SetVector(RimId, new Vector4(Settings.RimDistortion.Value, Settings.RimDistortionWidth.Value, Settings.RimDistortionStrongerOnly.Value ? 1f : 0f, Settings.EdgeDistortionAnchor.Value));
+            material.SetVector(EdgeId, new Vector4(Settings.LightEdgeBrightness.Value, Settings.LightEdgeBlur.Value,
+                vigReady && vigK > 1e-4f ? 1f : 0f, Settings.GhostsHiddenInShadow.Value));
+            float shown = scopeShown.TryGetValue(lens, out float savedShown) ? savedShown : 1f;
+            material.SetVector(ArcRimId, new Vector4(ArcRimFor(shown, IsFitted(lens)), shown, 0f, 0f));
+            material.SetFloat(LensPullId, LensPullFor(lens));
+            material.SetVector(DebugId, Vector4.zero);
+            material.SetVector(VigId, new Vector4(vigK > 1e-4f ? 1f / vigK : 0f, vigReady && vigK > 1e-4f ? Settings.EdgeFollowsShadow.Value : 0f, Settings.ShadowPull.Value, vigBaseValid ? 1f : 0f));
+            for (int b = 0; b < VigBaseBins / 4; b++)
+                vigBaseVectors[b] = new Vector4(vigBase[b * 4], vigBase[b * 4 + 1], vigBase[b * 4 + 2], vigBase[b * 4 + 3]);
+            material.SetVectorArray(VigBaseId, vigBaseVectors);
+            material.SetVector(Arc2Id, new Vector4(Settings.RimArcWidth.Value, Settings.RimArcReach.Value, Settings.GhostRimArcWidth.Value, Settings.GhostRimArcReach.Value));
+            material.SetVector(ArcId, new Vector4(Settings.RimArcStrength.Value, ArcHalfAngle(Settings.RimArcLength.Value),
+                Settings.GhostRimArc.Value, ArcHalfAngle(Settings.GhostRimArcLength.Value)));
+            material.SetVector(DustId, new Vector4(Settings.DustReach.Value, Settings.DustVisibility.Value, DustPower(), DustBoostLevel * Settings.DustSmallLightBoost.Value));
+            Vector2[] offsets = DustOffsets(lens, 0);
+            for (int i = 0; i < Settings.DustLayers; i++)
+            {
+                dustA[i] = new Vector4(Settings.DustIrregular[i].Value, Settings.DustSize[i].Value, Settings.DustBlur[i].Value, Settings.DustOpacity[i].Value);
+                dustB[i] = new Vector4(Settings.DustAmount[i].Value, offsets[i].x, offsets[i].y, 0f);
+            }
+            material.SetVectorArray(DustAId, dustA);
+            material.SetVectorArray(DustBId, dustB);
+            if (dot)
+            {
+                material.SetVector(ShadowId, new Vector4(Settings.ShadowSoftness.Value, 0f, 0f, RimWidth));
+                material.SetVector(TubeId, Vector4.zero);
+                material.SetVector(EdgeId, new Vector4(Settings.LightEdgeBrightness.Value, Settings.LightEdgeBlur.Value, 0f, Settings.GhostsHiddenInShadow.Value));
+                material.SetVector(VigId, Vector4.zero);
+                material.SetVector(ArcRimId, new Vector4(ArcRimFor(1f), 1f, 0f, 0f));
+                material.SetFloat(LensPullId, LensPulls[0]);
+            }
+            else
+            {
+                material.SetVector(ShapeInfoId, Vector4.zero);
+                material.SetVector(ReticleInfoId, Vector4.zero);
+            }
+        }
+
+        private static void UpdateMaterial(Renderer lens, Camera camera)
+        {
+            Matrix4x4 toWorld = lens.localToWorldMatrix;
+            Vector3 c = toWorld.MultiplyPoint3x4(center);
+            Vector3 u = toWorld.MultiplyVector(axisU), v = toWorld.MultiplyVector(axisV), n = toWorld.MultiplyVector(axisN);
+            Vector3 d = camera.transform.position - c;
+            Vector2 eyeMm = new Vector2(Vector3.Dot(d, u.normalized), Vector3.Dot(d, v.normalized)) * 1000f;
+
+            if (stateFrame != Time.frameCount)
+            {
+                float now = Time.unscaledTime;
+                float dt = Mathf.Clamp(Time.unscaledDeltaTime, 0f, 0.1f);
+                if (lens != stateLens || now - lastSeen > NewAimGapSeconds)
+                {
+                    baseline = Vector2.zero;
+                    stateLens = lens;
+                    dt = 0f;
+                }
+                stateFrame = Time.frameCount;
+                lastSeen = now;
+                zoom = CurrentZoom();
+
+                if (Settings.Compensate.Value)
+                {
+                    if ((eyeMm - baseline).magnitude < BaselineGateMm)
+                        baseline += (eyeMm - baseline) * (1f - Mathf.Exp(-dt / BaselineSeconds));
+                    baseline = Vector2.ClampMagnitude(baseline, BaselineMaxMm);
+                }
+                else baseline = Vector2.zero;
+            }
+
+            float pupilMm = Mathf.Clamp(Settings.ObjectiveMm.Value / Mathf.Max(zoom, 1f) * 0.5f, 0.5f, 20f);
+            float boxMm = Mathf.Max(0.05f, pupilMm * Settings.EyeBoxScale.Value);
+            Vector2 shift = (eyeMm - baseline) / boxMm;
+            shift = Vector2.ClampMagnitude(shift, 3f);
+            lastShift = shift.magnitude;
+
+            SetLookUniforms(lens, shift, false);
+        }
+
+        private static float ArcHalfAngle(float degrees)
+        {
+            return Mathf.Clamp(degrees, 1f, 360f) * 0.5f * Mathf.Deg2Rad;
+        }
+
+        private static float CurrentZoom()
+        {
+            try
+            {
+                if (!Singleton<GameWorld>.Instantiated) return 1f;
+                GameWorld world = Singleton<GameWorld>.Instance;
+                Player player = world != null ? world.MainPlayer : null;
+                var animation = player != null ? player.ProceduralWeaponAnimation : null;
+                var sight = animation?.CurrentAimingMod;
+                float value = sight != null ? sight.GetCurrentOpticZoom() : 1f;
+                return value > 0.1f && !float.IsNaN(value) && !float.IsInfinity(value) ? value : 1f;
+            }
+            catch
+            {
+                return 1f;
+            }
+        }
+
+        private static void EnsureMaterial()
+        {
+            if (material != null) return;
+            using (var stream = typeof(LensEffect).Assembly.GetManifestResourceStream(Resource))
+            {
+                if (stream == null) throw new InvalidOperationException("embedded shader bundle is missing");
+                using (var bytes = new MemoryStream())
+                {
+                    stream.CopyTo(bytes);
+                    bundle = AssetBundle.LoadFromMemory(bytes.ToArray());
+                }
+            }
+            if (bundle == null) throw new InvalidOperationException("shader bundle failed to load");
+            Shader shader = null;
+            foreach (Shader candidate in bundle.LoadAllAssets<Shader>())
+                if (candidate.name == ShaderName) shader = candidate;
+            if (shader == null || !shader.isSupported) throw new NotSupportedException("lens shader is unavailable on this GPU");
+            material = new Material(shader) { name = "Scope Lens Effects", hideFlags = HideFlags.HideAndDontSave };
+            Plugin.Log.LogInfo("[ScopeLens] lens shader loaded");
+        }
+
+        private static void EnsureCopy(RenderTexture target)
+        {
+            if (copy != null && copy.width == target.width && copy.height == target.height &&
+                copy.graphicsFormat == target.graphicsFormat) return;
+            ReleaseCopy();
+            RenderTextureDescriptor descriptor = target.descriptor;
+            descriptor.depthBufferBits = 0;
+            descriptor.msaaSamples = 1;
+            descriptor.useMipMap = true;
+            descriptor.autoGenerateMips = false;
+            descriptor.mipCount = -1;
+            descriptor.enableRandomWrite = false;
+            descriptor.bindMS = false;
+            copy = new RenderTexture(descriptor)
+            {
+                name = "Scope Lens Copy",
+                filterMode = FilterMode.Trilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            copy.Create();
+
+            descriptor.colorFormat = RenderTextureFormat.ARGBHalf;
+            descriptor.sRGB = false;
+            bright = new RenderTexture(descriptor)
+            {
+                name = "Scope Lens Bright",
+                filterMode = FilterMode.Trilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            bright.Create();
+            ghosts = new RenderTexture(descriptor)
+            {
+                name = "Scope Lens Ghosts",
+                filterMode = FilterMode.Trilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            ghosts.Create();
+        }
+
+        internal static void Fail(Exception error)
+        {
+            if (Disabled) return;
+            Disabled = true;
+            Plugin.Log.LogError("[ScopeLens] turned off for this session after an error: " + error);
+        }
+
+        internal static void FailRedDot(Exception error)
+        {
+            if (RedDotDisabled) return;
+            RedDotDisabled = true;
+            Plugin.Log.LogError("[ScopeLens] red dot effects turned off for this session after an error: " + error);
+        }
+
+        internal static void FailUnmarkedRedDot(Exception error)
+        {
+            if (UnmarkedRedDotDisabled) return;
+            UnmarkedRedDotDisabled = true;
+            Plugin.Log.LogError("[ScopeLens] effects on red dots the game does not mark turned off for this session after an error: " + error);
+        }
+
+        private static readonly int NonJitteredProjId = Shader.PropertyToID("NonJitteredProj");
+        private static readonly int ShapeRId = Shader.PropertyToID("_ShapeR");
+        private static readonly int ShapeInfoId = Shader.PropertyToID("_ShapeInfo");
+        private static readonly int ShapeScaleId = Shader.PropertyToID("_ShapeScale");
+        private static readonly int DotDepthId = Shader.PropertyToID("_ScopeLensDotDepth");
+        private const int ShapeMaskPass = 10, BodyDepthPass = 11;
+
+        private const int ShapeBins = 128, ShapeSize = 512;
+        private static readonly float[] Circle = Enumerable.Repeat(1f, ShapeBins).ToArray();
+        private static Renderer dotLens;
+        private static bool dotAllowed;
+        private static Vector3 dotCenter, dotAxisU, dotAxisV;
+        private static float dotRadius, dotExtent, dotHalfU, dotHalfV;
+
+        private static readonly Dictionary<Renderer, float[]> shapes = new Dictionary<Renderer, float[]>();
+        private static readonly Dictionary<Renderer, float[]> visibleShapes = new Dictionary<Renderer, float[]>();
+
+        private const float DotWide = 1.3f;
+        private static readonly int DotWideId = Shader.PropertyToID("_DotWide");
+
+        private const int GlassDepthPass = 24, ParallaxPass = 25, ParallaxSmoothPass = 29;
+        private const int ParallaxHeightsPass = 30, ParallaxDecidePass = 31;
+        private static readonly int ShapeCentreId = Shader.PropertyToID("_ScopeLensShapeCentre");
+        private static RenderTexture parallaxCentre;
+        private static readonly int ParallaxRatioId = Shader.PropertyToID("_ScopeLensParallaxRatio");
+        private static readonly int ParallaxHeightsId = Shader.PropertyToID("_ScopeLensParallaxHeights");
+
+        private static readonly int ShapeSrc2Id = Shader.PropertyToID("_ScopeLensShapeSrc2");
+        private static readonly int ParallaxModeId = Shader.PropertyToID("_ParallaxMode");
+
+        private static readonly int ParallaxFromId = Shader.PropertyToID("_ParallaxFrom");
+        private static readonly int ParallaxToId = Shader.PropertyToID("_ParallaxTo");
+        private static readonly int ShapeSrcId = Shader.PropertyToID("_ScopeLensShapeSrc");
+        private static readonly Dictionary<Renderer, Vector3> heldEyes = new Dictionary<Renderer, Vector3>();
+        private static readonly Dictionary<Renderer, Vector3?> savedEyes = new Dictionary<Renderer, Vector3?>();
+        private static readonly HashSet<Renderer> notedParallax = new HashSet<Renderer>();
+        private static RenderTexture parallaxShape, parallaxSeen;
+        private static MaterialPropertyBlock parallaxShapeProps, parallaxSeenProps;
+
+        private const int VisibleEdgePass = 32;
+        private static readonly int DotDepthTexId = Shader.PropertyToID("_ScopeLensDotDepth");
+        private static readonly int VisCentreId = Shader.PropertyToID("_VisCentre");
+        private static readonly int VisUId = Shader.PropertyToID("_VisU");
+        private static readonly int VisVId = Shader.PropertyToID("_VisV");
+        private static readonly int VisNId = Shader.PropertyToID("_VisN");
+        private static bool parallaxBound;
+        private static RenderTexture visibleShape, visibleSeen;
+        private static MaterialPropertyBlock visibleShapeProps, visibleSeenProps;
+
+        private const int FrameBlendPass = 33;
+        private const float FrameBlendSeconds = 0.2f;
+        private static readonly int FrameBlendId = Shader.PropertyToID("_ScopeLensFrameBlend");
+        private static readonly int FrameBlendPrevId = Shader.PropertyToID("_ScopeLensFrameBlendPrev");
+        private static readonly int FrameBlendStepId = Shader.PropertyToID("_FrameBlendStep");
+        private static readonly RenderTexture[] frameBlend = new RenderTexture[2];
+        private static int frameBlendCurrent;
+        private static Renderer frameBlendLens;
+        private static float frameBlendLastTime = -100f;
+        private static MaterialPropertyBlock frameBlendProps;
+
+        private static void RecordFrameBlend(CommandBuffer command, Renderer lens, Mesh quad)
+        {
+            for (int i = 0; i < 2; i++)
+                if (frameBlend[i] == null || !frameBlend[i].IsCreated())
+                {
+                    frameBlend[i] = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+                    {
+                        name = "Scope Lens Red Dot Frame Slide " + i,
+                        filterMode = FilterMode.Point,
+                        hideFlags = HideFlags.HideAndDontSave,
+                    };
+                    frameBlend[i].Create();
+                    frameBlendLens = null;
+                }
+            float now = Time.unscaledTime;
+            float step = lens != frameBlendLens || now - frameBlendLastTime > 0.5f
+                ? 1f
+                : Mathf.Clamp(Time.unscaledDeltaTime / FrameBlendSeconds, 0f, 0.999f);
+            frameBlendLens = lens;
+            frameBlendLastTime = now;
+            RenderTexture previous = frameBlend[frameBlendCurrent];
+            frameBlendCurrent = 1 - frameBlendCurrent;
+            RenderTexture current = frameBlend[frameBlendCurrent];
+            frameBlendProps = frameBlendProps ?? new MaterialPropertyBlock();
+            frameBlendProps.SetTexture(FrameBlendPrevId, previous);
+            frameBlendProps.SetFloat(FrameBlendStepId, step);
+            command.SetRenderTarget(new RenderTargetIdentifier(current));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, FrameBlendPass, frameBlendProps);
+            command.SetGlobalTexture(FrameBlendId, current);
+        }
+
+        private static void RecordVisibleEdge(CommandBuffer command, Renderer lens, RenderTexture target)
+        {
+            if (visibleShape == null || !visibleShape.IsCreated()) visibleShape = NewStrip("Scope Lens Red Dot Frame Seen This View");
+            if (visibleSeen == null || !visibleSeen.IsCreated()) visibleSeen = NewStrip("Scope Lens Red Dot Seen Edge This View");
+            visibleShapeProps = visibleShapeProps ?? new MaterialPropertyBlock();
+            visibleSeenProps = visibleSeenProps ?? new MaterialPropertyBlock();
+
+            Vector3 normalOS = Vector3.Cross(dotAxisU, dotAxisV);
+            float radiusWS = lens.localToWorldMatrix.MultiplyVector(dotAxisU * dotRadius).magnitude;
+            foreach (MaterialPropertyBlock props in new[] { visibleShapeProps, visibleSeenProps })
+            {
+                props.SetVector(VisCentreId, dotCenter);
+                props.SetVector(VisUId, dotAxisU * dotRadius);
+                props.SetVector(VisVId, dotAxisV * dotRadius);
+                props.SetVector(VisNId, new Vector4(normalOS.x, normalOS.y, normalOS.z, radiusWS));
+            }
+            visibleShapeProps.SetTexture(ShapeSrcId, parallaxShape);
+            visibleSeenProps.SetTexture(ShapeSrcId, parallaxSeen);
+            command.SetGlobalMatrix(GlassToWorldId, lens.localToWorldMatrix);
+            command.SetGlobalTexture(DotDepthTexId, new RenderTargetIdentifier(DotDepthId));
+            Mesh quad = StripQuad();
+            command.SetRenderTarget(new RenderTargetIdentifier(visibleShape));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, VisibleEdgePass, visibleShapeProps);
+            command.SetRenderTarget(new RenderTargetIdentifier(visibleSeen));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, VisibleEdgePass, visibleSeenProps);
+            command.SetRenderTarget(new RenderTargetIdentifier(target), new RenderTargetIdentifier(DotDepthId));
+            material.SetTexture(ShapeLiveId, visibleShape);
+            material.SetTexture(ShapeSeenId, visibleSeen);
+        }
+
+        private static Vector3 EyeInLens(Renderer lens, Camera camera)
+        {
+            Vector3 os = lens.worldToLocalMatrix.MultiplyPoint3x4(camera.transform.position) - dotCenter;
+            Vector3 normal = Vector3.Cross(dotAxisU, dotAxisV);
+            float r = Mathf.Max(dotRadius, 1e-6f);
+            return new Vector3(Vector3.Dot(os, dotAxisU) / r, Vector3.Dot(os, dotAxisV) / r, Vector3.Dot(os, normal) / r);
+        }
+
+        private static void BindFrame(CommandBuffer command, Renderer lens, Texture frame, Texture seen, Vector3? savedFrom, Vector3 eyeNow)
+        {
+            if (savedFrom == null || !Settings.RedDotFrameDepth.Value)
+            {
+                material.SetTexture(ShapeLiveId, frame);
+                material.SetTexture(ShapeSeenId, seen);
+                material.SetTexture(ShapeCentreId, Texture2D.blackTexture);
+                return;
+            }
+            if (parallaxShape == null || !parallaxShape.IsCreated()) parallaxShape = NewStrip("Scope Lens Red Dot Frame For This Eye");
+            if (parallaxSeen == null || !parallaxSeen.IsCreated()) parallaxSeen = NewStrip("Scope Lens Red Dot Seen Edge For This Eye");
+            parallaxShapeProps = parallaxShapeProps ?? new MaterialPropertyBlock();
+            parallaxSeenProps = parallaxSeenProps ?? new MaterialPropertyBlock();
+            parallaxShapeProps.SetTexture(ShapeSrcId, frame);
+            parallaxShapeProps.SetTexture(ShapeSrc2Id, seen);
+            parallaxShapeProps.SetFloat(ParallaxModeId, 0f);
+            parallaxSeenProps.SetTexture(ShapeSrcId, frame);
+            parallaxSeenProps.SetTexture(ShapeSrc2Id, seen);
+            parallaxSeenProps.SetFloat(ParallaxModeId, 1f);
+            command.SetGlobalVector(ParallaxFromId, savedFrom.Value);
+            command.SetGlobalVector(ParallaxToId, eyeNow);
+            Mesh quad = StripQuad();
+
+            command.GetTemporaryRT(ParallaxHeightsId, ShapeBins, 1, 0, FilterMode.Point, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+            command.SetRenderTarget(new RenderTargetIdentifier(ParallaxHeightsId));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, ParallaxHeightsPass, parallaxShapeProps);
+            command.SetGlobalTexture(ParallaxHeightsId, new RenderTargetIdentifier(ParallaxHeightsId));
+
+            if (parallaxCentre == null || !parallaxCentre.IsCreated())
+            {
+                parallaxCentre = new RenderTexture(1, 1, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+                {
+                    name = "Scope Lens Red Dot Window Centre",
+                    filterMode = FilterMode.Point,
+                    hideFlags = HideFlags.HideAndDontSave,
+                };
+                parallaxCentre.Create();
+            }
+
+            command.GetTemporaryRT(ParallaxRatioId, ShapeBins, 1, 0, FilterMode.Point, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear);
+            command.SetRenderTarget(new RenderTargetIdentifier(ParallaxRatioId));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, ParallaxPass, parallaxShapeProps);
+            command.SetGlobalTexture(ParallaxRatioId, new RenderTargetIdentifier(ParallaxRatioId));
+            command.SetRenderTarget(new RenderTargetIdentifier(parallaxCentre));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, ParallaxDecidePass, parallaxShapeProps);
+            material.SetTexture(ShapeCentreId, parallaxCentre);
+            RecordFrameBlend(command, lens, quad);
+            command.SetRenderTarget(new RenderTargetIdentifier(parallaxShape));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, ParallaxSmoothPass, parallaxShapeProps);
+            command.SetRenderTarget(new RenderTargetIdentifier(parallaxSeen));
+            command.DrawMesh(quad, Matrix4x4.identity, material, 0, ParallaxSmoothPass, parallaxSeenProps);
+            command.ReleaseTemporaryRT(ParallaxRatioId);
+            command.ReleaseTemporaryRT(ParallaxHeightsId);
+            material.SetTexture(ShapeLiveId, parallaxShape);
+            material.SetTexture(ShapeSeenId, parallaxSeen);
+            parallaxBound = true;
+            if (notedParallax.Add(lens))
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{lens.name}' on '{ScopeName(lens)}': saved frame redrawn for where the eye is");
+        }
+
+        private const float LiveWide = DotWide;
+        private static readonly int ShapeLiveId = Shader.PropertyToID("_ScopeLensShapeLive");
+        private static readonly int WholeRId = Shader.PropertyToID("_WholeR");
+        private static readonly int GlassToWorldId = Shader.PropertyToID("_GlassToWorld");
+        private static RenderTexture liveShape, liveSeen;
+        private static readonly int ShapeSeenId = Shader.PropertyToID("_ScopeLensShapeSeen");
+        private static Mesh stripQuad;
+
+        private static RenderTexture NewStrip(string name)
+        {
+            var strip = new RenderTexture(ShapeBins, 1, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+            {
+                name = name,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Repeat,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            strip.Create();
+            return strip;
+        }
+
+        private static Mesh StripQuad()
+        {
+            if (stripQuad != null) return stripQuad;
+            stripQuad = new Mesh { name = "Scope Lens Strip", hideFlags = HideFlags.HideAndDontSave };
+            stripQuad.vertices = new[] { new Vector3(-1f, -1f, 0f), new Vector3(-1f, 1f, 0f), new Vector3(1f, 1f, 0f), new Vector3(1f, -1f, 0f) };
+            stripQuad.triangles = new[] { 0, 1, 2, 0, 2, 3 };
+            stripQuad.bounds = new Bounds(Vector3.zero, Vector3.one * 1000f);
+            return stripQuad;
+        }
+
+        private static readonly Dictionary<Renderer, RenderTexture[]> heldFrames = new Dictionary<Renderer, RenderTexture[]>();
+
+        private static bool IsAiming()
+        {
+            try
+            {
+                if (!Singleton<GameWorld>.Instantiated) return false;
+                Player player = Singleton<GameWorld>.Instance?.MainPlayer;
+                return player != null && player.ProceduralWeaponAnimation != null && player.ProceduralWeaponAnimation.IsAiming;
+            }
+            catch { return false; }
+        }
+
+        private static void ReleaseHeld(RenderTexture[] held)
+        {
+            foreach (RenderTexture strip in held)
+                if (strip != null) { strip.Release(); Object.Destroy(strip); }
+        }
+
+        private const string RedDotFileName = "red-dots.txt";
+        private static readonly Dictionary<string, float[][]> knownDots = new Dictionary<string, float[][]>();
+        private static readonly SortedDictionary<string, string> savedDotLines = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        private static bool dotsLoaded;
+        private static readonly Dictionary<Renderer, Texture2D[]> savedFrames = new Dictionary<Renderer, Texture2D[]>();
+        private static readonly Dictionary<Renderer, float> heldAimTime = new Dictionary<Renderer, float>();
+        private static readonly HashSet<Renderer> heldSaving = new HashSet<Renderer>();
+
+        private sealed class PendingDotSave
+        {
+        }
+
+        private const float MaxHeight = 50f, MaxOpening = 5f;
+        private const int SavedWithOpenings = 10;
+
+        private static float[] ParseValues(string text, int count, float min, float max)
+        {
+            string[] parts = text.Split(',');
+            if (parts.Length != count) return null;
+            var values = new float[count];
+            for (int i = 0; i < count; i++)
+                if (!float.TryParse(parts[i], NumberStyles.Float, CultureInfo.InvariantCulture, out values[i]) || !(values[i] >= min && values[i] <= max))
+                    return null;
+            return values;
+        }
+
+        private static float[] ParseStrip(string text) => ParseValues(text, ShapeBins, 0.05f, 3f);
+
+        private static void LoadKnownDots()
+        {
+            if (dotsLoaded) return;
+            dotsLoaded = true;
+            try
+            {
+                string[] all = SavedLines(RedDotFileName, out string file);
+                if (all == null) return;
+                int loaded = 0, skipped = 0;
+                foreach (string line in all)
+                {
+                    if (line.Length == 0 || line[0] == '#') continue;
+                    string[] f = line.Split('\t');
+                    float[] frame = f.Length >= 5 ? ParseStrip(f[3]) : null, seen = f.Length >= 5 ? ParseStrip(f[4]) : null;
+                    if (frame == null || seen == null) { skipped++; continue; }
+
+                    float[][] data = { frame, seen };
+                    if (f.Length >= SavedWithOpenings)
+                    {
+                        float[] frontEdge = ParseValues(f[5], ShapeBins, 0f, MaxOpening), frontHeight = ParseValues(f[6], ShapeBins, -MaxHeight, MaxHeight);
+                        float[] behindEdge = ParseValues(f[7], ShapeBins, 0f, MaxOpening), behindHeight = ParseValues(f[8], ShapeBins, -MaxHeight, MaxHeight);
+                        float[] eye = ParseValues(f[9], 3, -1000f, 1000f);
+                        if (frontEdge != null && frontHeight != null && behindEdge != null && behindHeight != null && eye != null)
+                            data = new[] { frame, seen, frontEdge, frontHeight, behindEdge, behindHeight, eye };
+                    }
+                    knownDots[f[0]] = data;
+                    savedDotLines[f[0]] = line;
+                    loaded++;
+                }
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] {loaded} saved red dot frames read from {file}" + (skipped > 0 ? $" ({skipped} unreadable lines skipped)" : ""));
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens][red dot] saved red dot data could not be read ({error.Message}); red dots get no effect");
+            }
+        }
+
+        private static Texture2D StripTexture(float[] values, float[] edges, float[] heights, string name)
+        {
+            var texture = new Texture2D(ShapeBins, 1, TextureFormat.RGBAFloat, false, true)
+            {
+                name = name,
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Repeat,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            var colours = new Color[ShapeBins];
+            for (int i = 0; i < ShapeBins; i++)
+                colours[i] = new Color(values[i], edges != null ? edges[i] : 0f, heights != null ? heights[i] : 0f, 1f);
+            texture.SetPixels(colours);
+            texture.Apply(false, false);
+            return texture;
+        }
+
+        private static void DestroySaved(Texture2D[] textures)
+        {
+            foreach (Texture2D texture in textures)
+                if (texture != null) Object.Destroy(texture);
+        }
+
+        private const float NearCircleTolerance = 0.025f;
+
+        private static Vector4 CircleFit(float[] radii)
+        {
+            var points = new List<Vector2>(ShapeBins);
+            for (int k = 0; k < ShapeBins; k++)
+            {
+                float ang = k * 2f * Mathf.PI / ShapeBins;
+                points.Add(new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * radii[k]);
+            }
+            Vector3 circle = CircleThrough(points);
+            var c = new Vector2(circle.x, circle.y);
+            if (circle == NoFit || circle.z < 0.2f || c.magnitude > 0.5f * circle.z) return new Vector4(0f, 0f, 0f, -1f);
+            float worst = points.Max(p => Mathf.Abs((p - c).magnitude - circle.z));
+            return new Vector4(c.x, c.y, circle.z, worst / circle.z);
+        }
+
+        private static float[] NearCircle(float[] radii, out string note)
+        {
+            note = null;
+            Vector4 fit = CircleFit(radii);
+            var c = new Vector2(fit.x, fit.y);
+            var circle = new Vector3(fit.x, fit.y, fit.z);
+            float worst = fit.w * fit.z;
+            if (fit.w < 0f || fit.w > NearCircleTolerance || fit.w < 0.004f) return radii;
+            var round = new float[ShapeBins];
+            for (int k = 0; k < ShapeBins; k++)
+            {
+                float ang = k * 2f * Mathf.PI / ShapeBins;
+                var dir = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
+                float along = Vector2.Dot(dir, c);
+                round[k] = along + Mathf.Sqrt(Mathf.Max(along * along - c.sqrMagnitude + circle.z * circle.z, 0f));
+            }
+            note = $"{100f * worst / circle.z:0.0} % off a circle, centre ({c.x:0.000}, {c.y:0.000}), radius {circle.z:0.000}";
+            return round;
+        }
+
+        private const float FrameSpillMax = 0.06f;
+        private static readonly int FrameCapId = Shader.PropertyToID("_FrameCap");
+        private static readonly Dictionary<Renderer, bool> frameCaps = new Dictionary<Renderer, bool>();
+
+        private static bool CapsAtGlass(Renderer lens, float[] whole)
+        {
+            if (frameCaps.TryGetValue(lens, out bool known)) return known;
+            bool cap = false;
+            if (whole != null && whole.Length == ShapeBins && knownDots.TryGetValue(ScopeKey(lens), out float[][] data))
+            {
+                float[] frame = data[0];
+                int past = 0;
+                float worst = 0f;
+                for (int k = 0; k < ShapeBins; k++)
+                {
+                    if (whole[k] <= 0f) return frameCaps[lens] = false;
+                    float over = frame[k] / whole[k] - 1f;
+                    if (over > 0.002f) past++;
+                    worst = Mathf.Max(worst, over);
+                }
+
+                Vector4 fit = CircleFit(frame);
+                bool roundWindow = fit.w >= 0f && fit.w <= NearCircleTolerance;
+                cap = past > 0 && past < (int)(0.9f * ShapeBins) && worst <= FrameSpillMax && !roundWindow;
+                if (past > 0)
+                    Plugin.Log.LogInfo($"[ScopeLens][red dot] '{lens.name}' on '{ScopeName(lens)}': saved frame past the glass's own edge in {past} of {ShapeBins} directions, " +
+                        $"by up to {worst * 100f:0.0} %: {(cap ? "drawn no further out than the glass edge" : roundWindow ? "kept (a round window: the tube seen past the glass)" : "kept (glass smaller than its window)")}");
+            }
+            frameCaps[lens] = cap;
+            return cap;
+        }
+
+        private static bool SavedFrameFor(Renderer lens, out Texture2D[] saved, out Vector3? eye)
+        {
+            if (savedFrames.TryGetValue(lens, out saved) && saved[0] != null && saved[1] != null)
+            {
+                savedEyes.TryGetValue(lens, out eye);
+                return true;
+            }
+            eye = null;
+            LoadKnownDots();
+            if (!knownDots.TryGetValue(ScopeKey(lens), out float[][] data)) { saved = null; return false; }
+            List<Renderer> gone = null;
+            foreach (Renderer key in savedFrames.Keys) if (key == null) (gone = gone ?? new List<Renderer>()).Add(key);
+            if (gone != null)
+                foreach (Renderer key in gone) { DestroySaved(savedFrames[key]); savedFrames.Remove(key); savedEyes.Remove(key); frameCaps.Remove(key); }
+            if (savedFrames.TryGetValue(lens, out Texture2D[] broken)) DestroySaved(broken);
+            bool openings = data.Length >= 7;
+            if (openings) eye = new Vector3(data[6][0], data[6][1], data[6][2]);
+            float[] frame = NearCircle(data[0], out string frameRound), seenEdge = NearCircle(data[1], out _);
+            if (frameRound != null)
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{lens.name}' on '{ScopeName(lens)}': saved window is a round tube, a little uneven ({frameRound}): drawn as that circle");
+            saved = new[]
+            {
+                StripTexture(frame, openings ? data[2] : null, openings ? data[3] : null, "Scope Lens Red Dot Saved Window"),
+                StripTexture(seenEdge, openings ? data[4] : null, openings ? data[5] : null, "Scope Lens Red Dot Saved Seen Edge"),
+            };
+            savedFrames[lens] = saved;
+            savedEyes[lens] = eye;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] '{lens.name}' on '{ScopeName(lens)}': saved frame, edge {data[0].Min():0.000} to {data[0].Max():0.000}");
+            return true;
+        }
+
+        private static bool RecordLiveFrame(CommandBuffer command, Renderer lens, Camera camera, BodyPart[] body, float[] whole, out bool roundGlass)
+        {
+            roundGlass = whole.Max() <= 1.05f * whole.Min();
+            if (liveShape == null || liveSeen == null)
+            {
+                liveShape = liveShape ?? NewStrip("Scope Lens Red Dot Live Window");
+                liveSeen = liveSeen ?? NewStrip("Scope Lens Red Dot Seen Edge");
+            }
+            bool keep = Settings.RedDotKeepAimedFrame.Value;
+            Vector3 eyeNow = EyeInLens(lens, camera);
+
+            material.SetFloatArray(WholeRId, whole);
+            material.SetFloat(FrameCapId, 0f);
+            if (keep && SavedFrameFor(lens, out Texture2D[] saved, out Vector3? savedEye))
+            {
+                material.SetFloat(FrameCapId, CapsAtGlass(lens, whole) ? 1f : 0f);
+
+                BindFrame(command, lens, saved[0], saved[1], savedEye, eyeNow);
+                return true;
+            }
+
+            return false;
+        }
+
+        private static readonly Dictionary<Renderer, float> glassWide = new Dictionary<Renderer, float>();
+        private static float GlassWide(Renderer lens) => glassWide.TryGetValue(lens, out float w) ? w : 1f;
+        private static Renderer shapePending;
+        private static RenderTexture shapeTexture, outlineTexture;
+
+        private struct BodyPart
+        {
+            public Renderer Part;
+            public int[] SubMeshes;
+        }
+        private static readonly Dictionary<Renderer, BodyPart[]> bodies = new Dictionary<Renderer, BodyPart[]>();
+
+        private static ScopePrefabCache fallbackCache;
+        private static int fallbackMode = -1;
+        private static Renderer fallbackGlass;
+
+        internal static void RecordCollimator(SSAAPropagator ssaa, CommandBuffer command)
+        {
+            Camera camera = LensHook.Camera(ssaa);
+            Renderer glass = LensHook.Collimator(ssaa);
+            Renderer own = StackedSightGlass(glass);
+            reticleGlass = own ?? glass;
+            reticleMaterial = own == null ? LensHook.CollimatorMaterial(ssaa) : null;
+            RecordDot(WindowGlassFor(own ?? glass, camera), camera, LensHook.HdrTargets(ssaa), command, own != null);
+        }
+
+        private static Renderer reticleGlass;
+        private static Material reticleMaterial;
+        private static readonly int ReticleId = Shader.PropertyToID("_ScopeLensReticle");
+
+        private const int ReticleMaxPass = 37;
+        private static readonly int ReticleMaxId = Shader.PropertyToID("_ScopeLensReticleMax");
+        private static readonly int ReticleMaxSrcId = Shader.PropertyToID("_ReticleMaxSrc");
+        private static readonly int ReticleMaxDirId = Shader.PropertyToID("_ReticleMaxDir");
+        private static readonly int ReticleMaxAId = Shader.PropertyToID("_ScopeLensReticleMaxA");
+        private static readonly int ReticleMaxBId = Shader.PropertyToID("_ScopeLensReticleMaxB");
+        private static readonly int ReticleInfoId = Shader.PropertyToID("_ReticleInfo");
+        private static readonly HashSet<Renderer> notedReticle = new HashSet<Renderer>();
+
+        private static readonly HashSet<string> notedStacked = new HashSet<string>();
+
+        private static Renderer StackedSightGlass(Renderer handed)
+        {
+            ScopePrefabCache cache = CurrentScopeCache();
+            if (cache == null || (handed != null && handed.transform.IsChildOf(cache.transform))) return null;
+            Renderer own = FindCurrentGlass();
+            if (own == null || own == handed) return null;
+            if (notedStacked.Add((handed != null ? handed.name : "-") + "|" + own.name))
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] the game handed over '{(handed != null ? handed.name : "none")}' on '{(handed != null ? ScopeName(handed) : "none")}', " +
+                    $"but you aim with '{cache.name}': its own glass '{own.name}' gets the effects");
+            return own;
+        }
+
+        private static ScopePrefabCache CurrentScopeCache()
+        {
+            if (!Singleton<GameWorld>.Instantiated) return null;
+            Player player = Singleton<GameWorld>.Instance?.MainPlayer;
+            var animation = player != null ? player.ProceduralWeaponAnimation : null;
+            var aims = animation != null ? animation.ScopeAimTransforms : null;
+            if (aims == null || aims.Count == 0) return null;
+            try { return animation.CurrentScope?.ScopePrefabCache; }
+            catch (ArgumentOutOfRangeException) { return null; }
+        }
+
+        private const float TinyGlass = 0.003f;
+        private static readonly Dictionary<Renderer, Renderer> windowGlass = new Dictionary<Renderer, Renderer>();
+
+        private static Renderer WindowGlassFor(Renderer glass, Camera camera)
+        {
+            if (glass == null || camera == null || glass.bounds.size.magnitude >= TinyGlass) return glass;
+            if (windowGlass.TryGetValue(glass, out Renderer known)) return known != null ? known : glass;
+            Renderer best = null;
+            try
+            {
+                ScopePrefabCache inner = glass.GetComponentInParent<ScopePrefabCache>();
+                Transform above = inner != null ? inner.transform.parent : glass.transform.parent;
+                ScopePrefabCache outer = above != null ? above.GetComponentInParent<ScopePrefabCache>() : null;
+                Transform root = outer != null ? outer.transform : above;
+                float bestDistance = float.MaxValue;
+                if (root != null)
+                {
+                    foreach (MeshRenderer candidate in root.GetComponentsInChildren<MeshRenderer>(false))
+                    {
+                        if (candidate == glass || (inner != null && candidate.transform.IsChildOf(inner.transform))) continue;
+                        string name = candidate.name.ToLowerInvariant();
+                        bool seeThrough = SeeThrough(candidate.sharedMaterial) || ((name.Contains("glass") || name.Contains("lens")) && !name.Contains("housing"));
+                        MeshFilter filter = candidate.GetComponent<MeshFilter>();
+                        if (!seeThrough || filter == null || filter.sharedMesh == null) continue;
+                        Vector3 s = filter.sharedMesh.bounds.size;
+                        float[] sides = { s.x, s.y, s.z };
+                        Array.Sort(sides);
+                        if (sides[0] > 0.25f * sides[1] || candidate.bounds.size.magnitude < 0.008f) continue;
+                        float distance = Vector3.Distance(camera.transform.position, candidate.bounds.center);
+                        if (distance < bestDistance) { bestDistance = distance; best = candidate; }
+                    }
+                }
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens][red dot] could not look for the window glass around '{glass.name}': {error.Message}");
+            }
+            windowGlass[glass] = best;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{glass.name}' is a tiny stand-in ({glass.bounds.size.magnitude * 1000f:0.000} mm): " +
+                (best != null ? $"effects drawn on the sight's own glass '{best.name}' instead" : "no glass found around it, left as it is"));
+            return best != null ? best : glass;
+        }
+
+        private static readonly HashSet<Renderer> notedDotOverLens = new HashSet<Renderer>();
+
+        internal static bool AimingThroughDot(SSAAPropagator ssaa)
+        {
+            Camera camera = LensHook.Camera(ssaa);
+            Renderer lens = LensHook.Lens(ssaa), dot = LensHook.Collimator(ssaa);
+            if (camera == null || lens == null || dot == null) return false;
+            Vector3 d = camera.WorldToViewportPoint(dot.bounds.center), l = camera.WorldToViewportPoint(lens.bounds.center);
+            if (d.z <= 0f) return false;
+            float dotOff = new Vector2(d.x - 0.5f, d.y - 0.5f).magnitude;
+            float lensOff = l.z > 0f ? new Vector2(l.x - 0.5f, l.y - 0.5f).magnitude : float.MaxValue;
+            bool through = dotOff < 0.15f && dotOff < lensOff;
+            if (through && notedDotOverLens.Add(dot))
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] aiming through '{dot.name}' on '{ScopeName(dot)}' while the game holds the scope lens '{lens.name}': " +
+                    "red dot effects drawn, scope effect skipped");
+            return through;
+        }
+
+        internal static void RecordUnmarkedCollimator(SSAAPropagator ssaa, CommandBuffer command)
+        {
+            Camera camera = LensHook.Camera(ssaa);
+            Renderer glass = FindCurrentGlass();
+            if (glass == null || camera == null) return;
+
+            command.SetGlobalMatrix(NonJitteredProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
+            reticleGlass = glass;
+            reticleMaterial = null;
+            RecordDot(WindowGlassFor(glass, camera), camera, LensHook.HdrTargets(ssaa), command, true);
+        }
+
+        private static void RecordDot(Renderer lens, Camera camera, RenderTexture[] targets, CommandBuffer command, bool fallback)
+        {
+            if (command == null || lens == null || camera == null || targets == null || targets.Length == 0) return;
+            RenderTexture target = targets[0];
+            if (target == null) return;
+            if (target.antiAliasing > 1 || SystemInfo.copyTextureSupport == CopyTextureSupport.None) return;
+            if (!DescribeCollimator(lens, target, fallback, camera)) return;
+            EnsureMaterial();
+            EnsureCopy(target);
+            BodyPart[] body = Body(lens);
+
+            material.SetTexture(CopyId, copy);
+            material.SetVector(CenterId, dotCenter);
+            material.SetVector(AxisUId, dotAxisU);
+            material.SetVector(AxisVId, dotAxisV);
+            material.SetFloat(RadiusId, dotRadius);
+            material.SetFloat(ShapeScaleId, 1f / dotExtent);
+            material.SetFloat(LensPullId, LensPulls[0]);
+            bool known = shapes.TryGetValue(lens, out float[] shape);
+            if (visibleShapes.TryGetValue(lens, out float[] visible) && visible != null) shape = visible;
+            material.SetFloatArray(ShapeRId, shape ?? Circle);
+            material.SetVector(ShapeInfoId, new Vector4(shape != null ? 1f : 0f, 0f, 0f, 0f));
+
+            material.SetTexture(ShapeCentreId, Texture2D.blackTexture);
+
+            command.BeginSample("Scope Lens Effects (red dot)");
+            command.SetGlobalFloat(DotWideId, 1f);
+            if (!known && shapePending == null)
+            {
+                EnsureShapeTexture();
+                shapePending = lens;
+                Renderer glass = lens;
+                command.SetRenderTarget(shapeTexture);
+                command.ClearRenderTarget(false, true, Color.clear);
+                command.DrawRenderer(lens, material, 0, ShapeMaskPass);
+                command.RequestAsyncReadback(shapeTexture, 0, TextureFormat.RGBAFloat, request => OnShapeReadback(request, glass, false));
+            }
+
+            bool live = false, liveRound = false;
+            parallaxBound = false;
+            if (Settings.RedDotLiveFrame.Value && shapes.TryGetValue(lens, out float[] whole) && whole != null)
+                live = RecordLiveFrame(command, lens, camera, body, whole, out liveRound);
+
+            material.SetVector(ShapeInfoId, new Vector4(shape != null ? 1f : 0f, live ? 1f : 0f, live && liveRound ? 1f : 0f, 0f));
+
+            if (!live)
+            {
+                command.SetGlobalFloat(DotWideId, 1f);
+                command.EndSample("Scope Lens Effects (red dot)");
+                return;
+            }
+            float drawWide = live ? LiveWide : GlassWide(lens);
+            command.CopyTexture(target, 0, 0, copy, 0, 0);
+
+            bool reticle = false;
+            float reticleKept = Mathf.Clamp01(Settings.RedDotReticleLight.Value);
+            Material reticleDraw = reticleMaterial != null ? reticleMaterial : reticleGlass != null ? reticleGlass.sharedMaterial : null;
+            if (reticleKept < 1f && reticleGlass != null && reticleDraw != null)
+            {
+                reticle = true;
+
+                command.GetTemporaryRT(ReticleId, target.width, target.height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                command.SetRenderTarget(new RenderTargetIdentifier(ReticleId));
+                command.ClearRenderTarget(false, true, Color.clear);
+                command.DrawRenderer(reticleGlass, reticleDraw);
+                command.SetGlobalTexture(ReticleId, new RenderTargetIdentifier(ReticleId));
+                if (notedReticle.Add(reticleGlass))
+                    Plugin.Log.LogInfo($"[ScopeLens][red dot] reticle of '{reticleGlass.name}' (material '{reticleDraw.name}', shader '{(reticleDraw.shader != null ? reticleDraw.shader.name : "none")}') " +
+                        $"left out of the effects' light ({(1f - reticleKept) * 100f:0} %)");
+            }
+            material.SetVector(ReticleInfoId, new Vector4(1f - reticleKept, reticle ? 1f : 0f, 0f, 0f));
+            command.GetTemporaryRT(DotDepthId, target.width, target.height, 24, FilterMode.Point, RenderTextureFormat.Depth);
+            command.SetRenderTarget(new RenderTargetIdentifier(target), new RenderTargetIdentifier(DotDepthId));
+            command.ClearRenderTarget(true, false, Color.clear);
+            DrawBody(command, body, BodyDepthPass);
+            if (live && parallaxBound) RecordVisibleEdge(command, lens, target);
+
+            command.SetGlobalFloat(DotWideId, drawWide);
+
+            command.DrawRenderer(lens, material, 0, GlassDepthPass);
+            {
+                command.GenerateMips(copy);
+                Vector3 keepCenter = center, keepU = axisU, keepV = axisV;
+                float keepRadius = radius;
+                center = dotCenter; axisU = dotAxisU; axisV = dotAxisV; radius = dotRadius;
+                try
+                {
+                    Settings.UseRedDot(true);
+                    SetLookUniforms(lens, Vector2.zero, true);
+                    RecordChain(command, lens, camera, target, new RenderTargetIdentifier(DotDepthId), null);
+                }
+                finally
+                {
+                    Settings.UseRedDot(false);
+                    center = keepCenter; axisU = keepU; axisV = keepV; radius = keepRadius;
+                }
+            }
+            command.SetGlobalFloat(DotWideId, 1f);
+            command.ReleaseTemporaryRT(DotDepthId);
+            if (reticle) command.ReleaseTemporaryRT(ReticleId);
+            command.SetRenderTarget(new RenderTargetIdentifier(target));
+            command.EndSample("Scope Lens Effects (red dot)");
+        }
+
+        private static void DrawBody(CommandBuffer command, BodyPart[] body, int pass)
+        {
+            foreach (BodyPart piece in body)
+            {
+                Renderer part = piece.Part;
+                if (part == null || !part.enabled || !part.gameObject.activeInHierarchy) continue;
+                foreach (int s in piece.SubMeshes) command.DrawRenderer(part, material, s, pass);
+            }
+        }
+
+        private static bool SeeThrough(Material m)
+        {
+            return m == null || m.renderQueue >= 2500 ||
+                (m.shader != null && m.shader.name.IndexOf("Collimator", StringComparison.OrdinalIgnoreCase) >= 0);
+        }
+
+        private static BodyPart[] Body(Renderer glass)
+        {
+            if (bodies.TryGetValue(glass, out BodyPart[] known) && known != null) return known;
+            ScopePrefabCache owner = glass.GetComponentInParent<ScopePrefabCache>();
+
+            if (owner != null && owner.transform.parent != null)
+            {
+                ScopePrefabCache around = owner.transform.parent.GetComponentInParent<ScopePrefabCache>();
+                if (around != null && !HasSolidMesh(owner.transform, glass))
+                {
+                    Plugin.Log.LogInfo($"[ScopeLens][red dot] '{owner.name}' has no body of its own: using the body of '{around.name}' around it");
+                    owner = around;
+                }
+            }
+            Transform root = owner != null ? owner.transform : glass.transform.parent != null ? glass.transform.parent : glass.transform;
+            var lowDetail = new HashSet<Renderer>();
+            foreach (LODGroup group in root.GetComponentsInChildren<LODGroup>(true))
+            {
+                LOD[] lods = group.GetLODs();
+                for (int i = 1; i < lods.Length; i++)
+                    foreach (Renderer r in lods[i].renderers) if (r != null) lowDetail.Add(r);
+                if (lods.Length > 0)
+                    foreach (Renderer r in lods[0].renderers) if (r != null) lowDetail.Remove(r);
+            }
+            var keep = new List<BodyPart>();
+            int skipped = 0, skippedLayers = 0;
+            foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == glass || !(r is MeshRenderer) || lowDetail.Contains(r)) { skipped++; continue; }
+
+                string partName = r.name.ToLowerInvariant();
+                if (partName.Contains("lens") || partName.Contains("glass") || partName.Contains("linza"))
+                {
+                    if (!partName.Contains("housing") && !partName.Contains("cover") && !partName.Contains("cap")) { skipped++; continue; }
+                }
+                Material[] materials = r.sharedMaterials;
+                MeshFilter filter = r.GetComponent<MeshFilter>();
+                int subMeshes = filter != null && filter.sharedMesh != null ? filter.sharedMesh.subMeshCount : materials.Length;
+                var solid = new List<int>();
+                for (int s = 0; s < subMeshes; s++)
+                {
+                    if (!SeeThrough(s < materials.Length ? materials[s] : null)) solid.Add(s);
+                    else skippedLayers++;
+                }
+                if (solid.Count == 0) { skipped++; continue; }
+                keep.Add(new BodyPart { Part = r, SubMeshes = solid.ToArray() });
+            }
+            BodyPart[] list = keep.ToArray();
+            bodies[glass] = list;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] body of '{root.name}' around '{glass.name}': {list.Length} parts hide the glass under them " +
+                $"({string.Join(", ", list.Take(12).Select(p => p.Part.name + (p.SubMeshes.Length > 1 ? $" x{p.SubMeshes.Length}" : "")))}{(list.Length > 12 ? ", ..." : "")}); " +
+                $"{skipped} parts and {skippedLayers} see-through layers left out (glass, see-through, low detail)");
+            return list;
+        }
+
+        private static bool HasSolidMesh(Transform root, Renderer glass)
+        {
+            foreach (MeshRenderer part in root.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                if (part == glass) continue;
+                foreach (Material m in part.sharedMaterials) if (!SeeThrough(m)) return true;
+            }
+            return false;
+        }
+
+        private static bool DescribeCollimator(Renderer lens, RenderTexture target, bool fallback, Camera camera)
+        {
+            if (lens == dotLens) return dotAllowed;
+            dotLens = lens;
+            MeshFilter filterComponent = lens.GetComponent<MeshFilter>();
+            Mesh mesh = filterComponent != null ? filterComponent.sharedMesh : null;
+            Bounds bounds = mesh != null ? mesh.bounds : lens.localBounds;
+            Vector3 size = bounds.size;
+            int thin = size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
+
+            float[] sides = { size.x, size.y, size.z };
+            Array.Sort(sides);
+            Vector3 centre = bounds.center;
+            if (sides[0] > 0.6f * sides[1] && camera != null)
+            {
+                Vector3 toEye = lens.transform.InverseTransformDirection((camera.transform.position - lens.bounds.center).normalized);
+                Vector3 a = new Vector3(Mathf.Abs(toEye.x), Mathf.Abs(toEye.y), Mathf.Abs(toEye.z));
+                int facing = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
+                if (facing != thin)
+                {
+                    float toward = toEye[facing] >= 0f ? 1f : -1f;
+                    centre[facing] += toward * 0.5f * size[facing];
+                    Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{lens.name}' on '{ScopeName(lens)}' is not flat " +
+                        $"({size.x * 1000f:0.0} x {size.y * 1000f:0.0} x {size.z * 1000f:0.0} mm): it faces the eye along axis {"xyz"[facing]}, not its thinnest side {"xyz"[thin]}; " +
+                        $"glass plane on its side nearer the eye");
+                }
+                thin = facing;
+            }
+            dotAxisU = thin == 0 ? Vector3.up : Vector3.right;
+            dotAxisV = thin == 2 ? Vector3.up : Vector3.forward;
+            dotHalfU = 0.5f * Vector3.Dot(size, dotAxisU);
+            dotHalfV = 0.5f * Vector3.Dot(size, dotAxisV);
+            dotRadius = Mathf.Min(dotHalfU, dotHalfV);
+            dotCenter = centre;
+            dotAllowed = dotRadius > 1e-5f;
+
+            dotExtent = dotAllowed ? 1.08f * Mathf.Sqrt(dotHalfU * dotHalfU + dotHalfV * dotHalfV) / dotRadius : 1f;
+
+            string path = lens.name;
+            int depth = 0;
+            for (Transform t = lens.transform.parent; t != null && depth < 5; t = t.parent, depth++) path = t.name + "/" + path;
+            Material shared = lens.sharedMaterial;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{path}' ({(fallback ? "not handed over by the game, found on the current sight mode" : "handed over by the game")}) | " +
+                $"effect {(dotAllowed ? "on" : "off (no glass disc)")} | " +
+                $"mesh {(mesh != null ? mesh.name : "none")} size {size.x:0.0000} x {size.y:0.0000} x {size.z:0.0000}, half sides {dotHalfU:0.0000} / {dotHalfV:0.0000} | " +
+                $"material '{(shared != null ? shared.name : "none")}' shader '{(shared != null && shared.shader != null ? shared.shader.name : "none")}' | " +
+                $"target {target.width}x{target.height} {target.graphicsFormat}");
+            return dotAllowed;
+        }
+
+        private static void EnsureShapeTexture()
+        {
+            if (shapeTexture != null) return;
+            shapeTexture = new RenderTexture(ShapeSize, ShapeSize, 0, RenderTextureFormat.ARGBFloat, RenderTextureReadWrite.Linear)
+            {
+                name = "Scope Lens Red Dot Outline",
+                filterMode = FilterMode.Point,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            shapeTexture.Create();
+        }
+
+        private static void OnShapeReadback(AsyncGPUReadbackRequest request, Renderer lens, bool visible)
+        {
+            if (shapePending == lens) shapePending = null;
+            if (lens == null) return;
+            var store = visible ? visibleShapes : shapes;
+            string what = visible ? "window seen past the sight's body" : "whole glass";
+            if (request.hasError)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens][red dot] could not read the {what} of '{lens.name}'");
+                store[lens] = null;
+                return;
+            }
+            float[] radii = OutlineRadii(request, out int covered);
+            if (radii == null)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens][red dot] {what} of '{lens.name}' covered only {covered} texels: not used");
+                store[lens] = null;
+                return;
+            }
+
+            var filled = (float[])radii.Clone();
+            for (int k = 0; k < ShapeBins; k++)
+            {
+                if (radii[k] > 0f) continue;
+                for (int step = 1; step < ShapeBins / 2; step++)
+                {
+                    float a = radii[(k + step) % ShapeBins], b = radii[(k - step + ShapeBins) % ShapeBins];
+                    if (a > 0f || b > 0f) { filled[k] = Mathf.Max(a, b); break; }
+                }
+            }
+            store[lens] = filled;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] outline ({what}) of '{lens.name}': {covered} texels, edge {filled.Min():0.000} to {filled.Max():0.000} " +
+                $"(right {filled[0]:0.000}, up {filled[ShapeBins / 4]:0.000}, left {filled[ShapeBins / 2]:0.000}, down {filled[3 * ShapeBins / 4]:0.000}; 1 = round glass)");
+        }
+
+        private static float[] OutlineRadii(AsyncGPUReadbackRequest request, out int covered)
+        {
+            var data = request.GetData<float>();
+            var radii = new float[ShapeBins];
+            covered = 0;
+            for (int i = 0; i + 3 < data.Length; i += 4)
+            {
+                if (data[i + 2] < 0.5f) continue;
+                float x = data[i], y = data[i + 1];
+                float a = Mathf.Atan2(y, x) / (2f * Mathf.PI);
+                if (a < 0f) a += 1f;
+                int k = (int)(a * ShapeBins + 0.5f) % ShapeBins;
+                float d = Mathf.Sqrt(x * x + y * y);
+                if (d > radii[k]) radii[k] = d;
+                covered++;
+            }
+            return covered < 200 ? null : radii;
+        }
+
+        private static Transform bareBone;
+        private static Renderer bareGlass;
+        private static readonly HashSet<string> notedBare = new HashSet<string>();
+
+        private static Renderer BareSightGlass(Transform bone)
+        {
+            if (bone == null) return null;
+            if (bone != bareBone)
+            {
+                bareBone = bone;
+                bareGlass = null;
+                Transform sight = bone.parent;
+                if (sight != null)
+                {
+                    for (int i = 0; i < sight.childCount && bareGlass == null; i++)
+                    {
+                        Transform child = sight.GetChild(i);
+                        CollimatorSight marked = child.GetComponent<CollimatorSight>();
+                        if (marked != null)
+                            bareGlass = marked.CollimatorMeshRenderer != null ? marked.CollimatorMeshRenderer : child.GetComponent<Renderer>();
+                    }
+                    for (int i = 0; i < sight.childCount && bareGlass == null; i++)
+                    {
+                        Renderer candidate = sight.GetChild(i).GetComponent<MeshRenderer>();
+                        Material shared = candidate != null ? candidate.sharedMaterial : null;
+                        if (shared != null && shared.shader != null && shared.shader.name.IndexOf("Collimator", StringComparison.OrdinalIgnoreCase) >= 0)
+                            bareGlass = candidate;
+                    }
+                    if (bareGlass != null && notedBare.Add(sight.name + "|" + bareGlass.name))
+                        Plugin.Log.LogInfo($"[ScopeLens][red dot] sight '{sight.name}' has no sight modes (no ScopePrefabCache), so the game does not hand its glass over; " +
+                            $"using its red dot glass '{bareGlass.name}' next to the aim point '{bone.name}'");
+                }
+            }
+            return bareGlass != null && bareGlass.enabled && bareGlass.gameObject.activeInHierarchy ? bareGlass : null;
+        }
+
+        private static Renderer FindCurrentGlass()
+        {
+            if (!Singleton<GameWorld>.Instantiated) return null;
+            GameWorld world = Singleton<GameWorld>.Instance;
+            Player player = world != null ? world.MainPlayer : null;
+            var animation = player != null ? player.ProceduralWeaponAnimation : null;
+
+            var aims = animation != null ? animation.ScopeAimTransforms : null;
+            if (aims == null || aims.Count == 0) return null;
+            EFT.Animations.ProceduralWeaponAnimation.SightNBone scope;
+            try { scope = animation.CurrentScope; }
+            catch (ArgumentOutOfRangeException) { return null; }
+            ScopePrefabCache cache = scope?.ScopePrefabCache;
+            if (cache == null) return BareSightGlass(scope?.Bone);
+            int mode = cache.CurrentModeId;
+            if (cache == fallbackCache && mode == fallbackMode)
+                return fallbackGlass != null && fallbackGlass.enabled && fallbackGlass.gameObject.activeInHierarchy ? fallbackGlass : null;
+            fallbackCache = cache;
+            fallbackMode = mode;
+            fallbackGlass = null;
+            ScopePrefabCache.ScopeModeInfo info = mode >= 0 && mode < cache.ModesCount ? cache.GetScopeModeInfo(mode) : null;
+            if (info == null || info.OpticSight != null) return null;
+            string how;
+            var found = new System.Text.StringBuilder();
+            if (info.CollimatorSight != null)
+            {
+                fallbackGlass = info.CollimatorSight.CollimatorMeshRenderer != null
+                    ? info.CollimatorSight.CollimatorMeshRenderer
+                    : info.CollimatorSight.GetComponent<Renderer>();
+                how = "marked as a red dot, but the game did not hand it over (mode changed after aiming started?)";
+            }
+            else
+            {
+                GameObject root = info.ModeGameObject != null ? info.ModeGameObject : cache.gameObject;
+                foreach (Renderer candidate in root.GetComponentsInChildren<Renderer>(true))
+                {
+                    Material shared = candidate.sharedMaterial;
+                    string shader = shared != null && shared.shader != null ? shared.shader.name : "none";
+                    bool glass = shader.IndexOf("Collimator", StringComparison.OrdinalIgnoreCase) >= 0;
+                    if (glass && fallbackGlass == null) fallbackGlass = candidate;
+                    if (found.Length < 600) found.Append($" '{candidate.name}' ({shader}{(glass ? ", glass" : "")});");
+                }
+                how = "not marked as a red dot by the game";
+            }
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] sight '{cache.name}' mode {mode}: {how}; " +
+                $"{(fallbackGlass != null ? "using '" + fallbackGlass.name + "'" : "no red dot glass found")}{(found.Length > 0 ? " | renderers:" + found : "")}");
+            return fallbackGlass != null && fallbackGlass.enabled && fallbackGlass.gameObject.activeInHierarchy ? fallbackGlass : null;
+        }        private static void ReleaseCopy()
+        {
+            if (copy == null) return;
+            copy.Release();
+            Object.Destroy(copy);
+            copy = null;
+            if (bright != null)
+            {
+                bright.Release();
+                Object.Destroy(bright);
+                bright = null;
+            }
+            ReleaseSteady();
+            ReleaseBoostTextures();
+            if (ghosts == null) return;
+            ghosts.Release();
+            Object.Destroy(ghosts);
+            ghosts = null;
+        }
+
+        private static void ReleaseBoostTextures()
+        {
+            foreach (var texture in new[] { brightPow, ghostSrc })
+                if (texture != null) { texture.Release(); Object.Destroy(texture); }
+            brightPow = ghostSrc = null;
+        }
+
+        private static void EnsureBoostTextures(RenderTexture target)
+        {
+            if (brightPow != null && brightPow.width == target.width && brightPow.height == target.height) return;
+            ReleaseBoostTextures();
+            brightPow = NewBoostTexture("Scope Lens Bright Power", target, RenderTextureFormat.RGHalf);
+            ghostSrc = NewBoostTexture("Scope Lens Ghost Source", target, RenderTextureFormat.ARGBHalf);
+        }
+
+        private static RenderTexture NewBoostTexture(string name, RenderTexture target, RenderTextureFormat format)
+        {
+            var texture = new RenderTexture(target.width, target.height, 0, format, RenderTextureReadWrite.Linear)
+            {
+                name = name,
+                useMipMap = true,
+                autoGenerateMips = false,
+                filterMode = FilterMode.Trilinear,
+                wrapMode = TextureWrapMode.Clamp,
+                hideFlags = HideFlags.HideAndDontSave,
+            };
+            texture.Create();
+            return texture;
+        }
+
+        internal static void Release()
+        {
+            ReleaseCopy();
+            ReleaseVignette();
+            if (shapeTexture != null) { shapeTexture.Release(); Object.Destroy(shapeTexture); shapeTexture = null; }
+            if (outlineTexture != null) { outlineTexture.Release(); Object.Destroy(outlineTexture); outlineTexture = null; }
+            if (liveShape != null) { liveShape.Release(); Object.Destroy(liveShape); liveShape = null; }
+            if (liveSeen != null) { liveSeen.Release(); Object.Destroy(liveSeen); liveSeen = null; }
+            foreach (RenderTexture[] held in heldFrames.Values) ReleaseHeld(held);
+            heldFrames.Clear();
+            foreach (Texture2D[] saved in savedFrames.Values) DestroySaved(saved);
+            savedFrames.Clear();
+            savedEyes.Clear();
+            heldEyes.Clear();
+            ReleaseScopeReticle();
+            if (parallaxShape != null) { parallaxShape.Release(); Object.Destroy(parallaxShape); parallaxShape = null; }
+            if (parallaxSeen != null) { parallaxSeen.Release(); Object.Destroy(parallaxSeen); parallaxSeen = null; }
+            if (parallaxCentre != null) { parallaxCentre.Release(); Object.Destroy(parallaxCentre); parallaxCentre = null; }
+            heldAimTime.Clear();
+            heldSaving.Clear();
+            if (stripQuad != null) { Object.Destroy(stripQuad); stripQuad = null; }
+            if (seenTexture != null) { seenTexture.Release(); Object.Destroy(seenTexture); seenTexture = null; }
+            if (snapNoSmear != null) Object.Destroy(snapNoSmear);
+            if (snapNoWarp != null) Object.Destroy(snapNoWarp);
+            snapNoSmear = snapNoWarp = null;
+            if (material != null) Object.Destroy(material);
+            material = null;
+            if (bundle != null) bundle.Unload(true);
+            bundle = null;
+        }
+    }
+}

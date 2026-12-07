@@ -1,0 +1,1772 @@
+
+Shader "ScopeLensEffects/LensDistortion"
+{
+    Properties
+    {
+        _ScopeLensCopy ("Lens frame copy", 2D) = "black" {}
+        _ScopeLensBright ("Bright lights of the lens frame", 2D) = "black" {}
+    }
+    SubShader
+    {
+        Tags { "Queue"="Transparent" "RenderType"="Transparent" }
+
+        CGINCLUDE
+        #pragma target 3.0
+        #include "UnityCG.cginc"
+
+        sampler2D _ScopeLensCopy;
+        sampler2D _ScopeLensBright;
+        sampler2D _ScopeLensGhost;
+        sampler2D _ScopeLensLight;
+        sampler2D _ScopeLensLightSrc;
+        sampler2D _ScopeLensArcLight;
+        float _ArcSigma;
+
+        sampler2D _ScopeLensBrightPow;
+        sampler2D _ScopeLensGhostSrc;
+        sampler2D _ScopeLensGhostLift;
+        float4 _PowK;
+        float4 _PowSelect;
+        float4 _Lift;
+        sampler2D _ScopeLensCover;
+        float4 _BlurSigma;
+        float4 _Stick2;
+        float4 _LightLevel;
+        float _LightWide;
+        float4 _ScopeLensCopy_TexelSize;
+
+        float4x4 NonJitteredProj;
+
+        float4 _LensCenterOS;
+        float4 _LensAxisU;
+        float4 _LensAxisV;
+        float _LensRadiusOS;
+        float4 _EyeShift;
+        float4 _Look;
+        float4 _Shadow;
+        float4 _Ghost;
+        float4 _Ghost2;
+        float4 _Ghost3;
+        float4 _Glare;
+        float4 _Arc2;
+        float4 _Stick;
+        float4 _Arc;
+        float4 _Dust;
+        float4 _DustA[7];
+        float4 _DustB[7];
+        float4 _Tube;
+        float4 _Edge;
+
+        float _LightOff;
+
+        sampler2D _ScopeLensBrightRaw;
+        sampler2D _ScopeLensSteadyNow;
+        sampler2D _ScopeLensSteadyHeld;
+        float4 _Steady;
+        float4 _SteadyUv;
+        sampler2D _ScopeLensVig;
+        sampler2D _VigW;
+        sampler2D _VigB;
+        float4 _Vig;
+        float4 _VigBase[3];
+
+        static float2 gVigMove;
+
+        static float gFollow;
+        float4 _Debug;
+        float4 _Rim;
+
+        float4 _ArcRim;
+        float ArcRim() { return _ArcRim.x > 0.05 ? _ArcRim.x : _Look.w; }
+
+        float GameShadowSeen(float2 pixel)
+        {
+            float2 v = tex2Dlod(_ScopeLensVig, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rg;
+            return saturate(v.r / max(v.g, 0.05) * _Vig.x);
+        }
+
+        float _ShapeR[128];
+        float4 _ShapeInfo;
+        sampler2D _ScopeLensReticle;
+        float4 _ReticleInfo;
+        sampler2D _ScopeLensReticleMax;
+
+        sampler2D _ScopeLensShapeLive;
+        float ShapeRadius(float2 p)
+        {
+            if (_ShapeInfo.x < 0.5) return 1.0;
+            float a = atan2(p.y, p.x) * 0.15915494;
+            float t = frac(a + 1.0) * 128.0;
+            if (_ShapeInfo.y > 0.5)
+                return max(tex2Dlod(_ScopeLensShapeLive, float4((t + 0.5) / 128.0, 0.5, 0, 0)).r, 1e-3);
+            float i0 = floor(t);
+            int k0 = (int)i0 & 127;
+            int k1 = (k0 + 1) & 127;
+            return max(lerp(_ShapeR[k0], _ShapeR[k1], t - i0), 1e-3);
+        }
+
+        float _WholeR[128];
+
+        sampler2D _ScopeLensShapeCentre;
+        float2 ShapeCentre() { return _ShapeInfo.y > 0.5 ? tex2Dlod(_ScopeLensShapeCentre, float4(0.5, 0.5, 0, 0)).xy : 0.0; }
+        float2 ToQ(float2 p)
+        {
+            if (_ShapeInfo.x < 0.5) return p;
+            float2 d = p - ShapeCentre();
+            return d / ShapeRadius(d);
+        }
+        float2 ToP(float2 q) { return _ShapeInfo.x < 0.5 ? q : ShapeCentre() + q * ShapeRadius(q); }
+
+        float2 LensToPixel(float2 pixel, float2 here, float2 there, float2x2 toPixel)
+        {
+            return pixel + mul(toPixel, ToP(there) - ToP(here));
+        }
+        #define DustGain 1.05
+        #define ArcGain 0.68
+
+        struct appdata { float4 vertex : POSITION; };
+        struct v2f
+        {
+            float4 pos : SV_POSITION;
+            float2 lens : TEXCOORD0;
+        };
+
+        float _LensPull;
+
+        float _DotWide;
+        float3 Widened(float3 vtx) { return _LensCenterOS.xyz + (vtx - _LensCenterOS.xyz) * max(_DotWide, 1.0); }
+        v2f vert(appdata v)
+        {
+            v2f o;
+            float3 vtx = Widened(v.vertex.xyz);
+            float4 world = mul(unity_ObjectToWorld, float4(vtx, 1.0));
+            float4 view = mul(UNITY_MATRIX_V, world);
+            view.xyz *= 1.0 - max(_LensPull, 0.0) / max(length(view.xyz), 1e-3);
+            o.pos = mul(NonJitteredProj, view);
+            float3 d = vtx - _LensCenterOS.xyz;
+            o.lens = float2(dot(d, _LensAxisU.xyz), dot(d, _LensAxisV.xyz)) / max(_LensRadiusOS, 1e-6);
+            return o;
+        }
+
+        float _ReadRim;
+        float ReadLimit() { return _ReadRim > 0.05 ? min(_ReadRim, _Look.w) : _Look.w; }
+
+        sampler2D _ScopeLensShapeSeen;
+        float SeenShare(float2 q)
+        {
+            if (_ShapeInfo.z < 0.5) return 1.0;
+            float a = atan2(q.y, q.x) * 0.15915494;
+            float u = (frac(a + 1.0) * 128.0 + 0.5) / 128.0;
+            float seen = tex2Dlod(_ScopeLensShapeSeen, float4(u, 0.5, 0, 0)).r;
+            float frame = tex2Dlod(_ScopeLensShapeLive, float4(u, 0.5, 0, 0)).r;
+            return saturate(seen / max(frame, 1e-3));
+        }
+        float ReadLimitAt(float2 q) { return ReadLimit() * SeenShare(q); }
+        float2 ClampRadius(float2 p, float limit)
+        {
+            float l = length(p);
+            return l > limit ? p * (limit / l) : p;
+        }
+
+        float2 Safe(float2 p)
+        {
+            return ClampRadius(p, ReadLimitAt(p));
+        }
+
+        float4 Fetch(float2 pixel, float2 here, float2 there, float2x2 toPixel)
+        {
+            float2 px = LensToPixel(pixel, here, there, toPixel);
+            return tex2Dlod(_ScopeLensCopy, float4(px * _ScopeLensCopy_TexelSize.xy, 0, 0));
+        }
+
+        float4 FetchLod(float2 pixel, float2 here, float2 there, float2x2 toPixel, float lod)
+        {
+            float2 px = LensToPixel(pixel, here, there, toPixel);
+            return tex2Dlod(_ScopeLensCopy, float4(px * _ScopeLensCopy_TexelSize.xy, 0, lod));
+        }
+
+        float3 LitFrom(sampler2D lights, float2 pixel, float2 here, float2 there, float2x2 toPixel, float lod)
+        {
+            float2 px = LensToPixel(pixel, here, there, toPixel);
+            float spread = 0.35 * exp2(lod) * saturate(lod);
+            float l = max(lod - 1.0, 0.0);
+            float2 t = _ScopeLensCopy_TexelSize.xy;
+            float2 a = float2(spread, spread), b = float2(-spread, spread);
+            return (tex2Dlod(lights, float4((px + a) * t, 0, l)).rgb
+                  + tex2Dlod(lights, float4((px - a) * t, 0, l)).rgb
+                  + tex2Dlod(lights, float4((px + b) * t, 0, l)).rgb
+                  + tex2Dlod(lights, float4((px - b) * t, 0, l)).rgb) * 0.25;
+        }
+
+        float3 Lit(float2 pixel, float2 here, float2 there, float2x2 toPixel, float lod)
+        {
+            return LitFrom(_ScopeLensBrightRaw, pixel, here, there, toPixel, lod);
+        }
+
+        float3 GhostLit(float2 pixel, float2 here, float2 there, float2x2 toPixel, float lod)
+        {
+            return LitFrom(_ScopeLensGhostSrc, pixel, here, there, toPixel, lod);
+        }
+
+        float Average(float2 pixel, float2 p, float2x2 toPixel, float coarse)
+        {
+            float lod = max(coarse - 0.5, 0.0);
+            float3 mean = 0;
+            [unroll] for (int i = 0; i < 13; i++)
+            {
+                float r = sqrt((i + 0.5) / 13.0) * 0.75;
+                float a = i * 2.3999632;
+                mean += FetchLod(pixel, p, float2(cos(a), sin(a)) * r, toPixel, lod).rgb;
+            }
+            return max(dot(mean / 13.0, float3(0.2126, 0.7152, 0.0722)), 0.004);
+        }
+
+        float2 Hash22(float2 p)
+        {
+            p = float2(dot(p, float2(127.1, 311.7)), dot(p, float2(269.5, 183.3)));
+            return frac(sin(p) * 43758.5453);
+        }
+
+        float Smudge(float2 p)
+        {
+            float2 c = floor(p), f = frac(p);
+            f = f * f * (3.0 - 2.0 * f);
+            float a = Hash22(c).x, b = Hash22(c + float2(1, 0)).x;
+            float d = Hash22(c + float2(0, 1)).x, e = Hash22(c + float2(1, 1)).x;
+            return lerp(lerp(a, b, f.x), lerp(d, e, f.x), f.y);
+        }
+
+        float DustLayer(float2 p, float4 a, float amount, float seed, float pixelSize, float2 shift)
+        {
+            float irregular = saturate(a.x);
+            float extent = max(a.y, 1e-4) * (1.0 + saturate(a.z)) * (1.0 + 0.6 * irregular);
+            float grid = min(16.0, 1.0 / extent);
+            float2 g = p * grid + seed * 13.7 + shift;
+            float2 cell = floor(g);
+            float2 f = g - cell;
+            float2 salt = float2(seed * 31.1, seed * 17.9);
+            float result = 0;
+            for (int y = -1; y <= 1; y++)
+            for (int x = -1; x <= 1; x++)
+            {
+                float2 c = cell + float2(x, y);
+                float2 h = Hash22(c + salt);
+                float2 k = Hash22(c + salt + 17.3);
+                if (k.y < amount)
+                {
+                    float2 m = Hash22(c + salt + 41.7);
+                    float2 n = Hash22(c + salt + 91.3) * 6.2831853;
+                    float2 d = (float2(x, y) + h - f) / grid;
+
+                    float sn, cs;
+                    sincos(m.x * 6.2831853, sn, cs);
+                    d = float2(d.x * cs - d.y * sn, d.x * sn + d.y * cs);
+                    d.x *= 1.0 + irregular * 1.5 * m.y;
+                    float len = length(d);
+                    float2 u = d / max(len, 1e-6);
+                    float wobble = (u.x * u.x - u.y * u.y) * cos(n.x) + 2.0 * u.x * u.y * sin(n.x)
+                        + 0.6 * ((4.0 * u.x * u.x - 3.0) * u.x * cos(n.y) + (3.0 - 4.0 * u.y * u.y) * u.y * sin(n.y));
+                    float radius = a.y * (0.55 + 0.45 * k.x) * (1.0 + irregular * 0.28 * wobble);
+                    float soft = clamp(max(a.z, pixelSize / max(radius, 1e-5)), 0.02, 1.0);
+                    float alpha = 1.0 - smoothstep(radius * (1.0 - soft), radius * (1.0 + soft), len);
+                    result = max(result, alpha * (0.45 + 0.55 * h.y));
+                }
+            }
+            return result * a.w;
+        }
+
+        float3 RimArc(float2 pixel, float2 p, float2x2 toPixel, float2 dir, float halfAngle, float reach,
+            float lensPixels, bool ghostSide)
+        {
+            float rim = max(ArcRim(), 0.1);
+            float span = rim / 0.97;
+            float spacing = halfAngle / 4.0;
+            float floorGap = max(_ArcSigma, 0.02) / 4.4;
+            float3 sum = 0;
+            [unroll] for (int k = -4; k <= 4; k++)
+            {
+                float sn, cs;
+                sincos(k * spacing, sn, cs);
+                float2 d = float2(dir.x * cs - dir.y * sn, dir.x * sn + dir.y * cs);
+                if (ghostSide) d = -d;
+                float t = 1.0 - abs(k) / 4.5;
+                float fall = t * t;
+                [unroll] for (int j = 0; j < 6; j++)
+                {
+                    float rho = (0.15 + j * 0.16) * span;
+                    float closeness = rho / rim;
+                    if (ghostSide) closeness = rho * _Ghost.y / rim;
+                    float nearW = saturate(1.0 - (1.0 - saturate(closeness)) / max(reach, 1e-3));
+                    float2 px = LensToPixel(pixel, p, d * rho, toPixel);
+
+                    float3 c = tex2Dlod(_ScopeLensArcLight, float4(px * _ScopeLensCopy_TexelSize.xy, 0, 0)).rgb;
+                    sum += c * (nearW * fall * max(rho * spacing, floorGap) / (0.16 * span));
+                }
+            }
+            return sum * ArcGain;
+        }
+
+        float StickMask(float cover, float gr, float width, float reach, float blur, float gain)
+        {
+            float Lf = saturate((pow(saturate(cover), 0.25) - 0.2) / 0.8);
+            float rim = ArcRim();
+            float d = max(rim - 0.5 * width - gr, 0.0);
+            float Af = exp(-3.0 * d / max(reach, 1e-3));
+            float F = Lf + Af + gain * Lf * Af;
+            float aa = fwidth(F) * 0.75 + blur * 0.3 + 1e-4;
+            return smoothstep(1.0 - aa, 1.0 + aa, F) * step(gr, rim);
+        }
+
+        #define PowerScale 16.0
+        float PowLumaK(float3 c, float k)
+        {
+            if (k < 1.001) return 0;
+            return pow(min(max(dot(c, float3(0.2126, 0.7152, 0.0722)), 0.0), 7.0), k) * PowerScale;
+        }
+        float PowerLuma(float3 c) { return PowLumaK(c, _Dust.z); }
+
+        float SafeTanh(float x) { return 1.0 - 2.0 / (exp(2.0 * min(x, 20.0)) + 1.0); }
+
+        float LinedUpOpen(float r)
+        {
+            if (_Vig.w < 0.5) return 1.0;
+            float f = saturate(r) * 11.0;
+            int i = min((int)floor(f), 10);
+            float t = f - i;
+            float4 lo = _VigBase[i >> 2], hi = _VigBase[(i + 1) >> 2];
+            int a = i & 3, b = (i + 1) & 3;
+            float va = a == 0 ? lo.x : a == 1 ? lo.y : a == 2 ? lo.z : lo.w;
+            float vb = b == 0 ? hi.x : b == 1 ? hi.y : b == 2 ? hi.z : hi.w;
+            return lerp(va, vb, t);
+        }
+
+        float GameShadowOpen(float2 pixel, float2 p, float2 there, float2x2 toPixel)
+        {
+            float far = length(there);
+            if (far > 1.0) { there /= far; far = 1.0; }
+            float2 px = LensToPixel(pixel, p, there, toPixel);
+            float2 v = tex2Dlod(_ScopeLensVig, float4(px * _ScopeLensCopy_TexelSize.xy, 0, 0)).rg;
+            return saturate(v.r / max(v.g, 0.05) * _Vig.x / max(LinedUpOpen(far), 0.05));
+        }
+
+        float2 ShadowSlope(float2 pixel, float2 p, float2x2 toPixel, float h)
+        {
+            return float2(GameShadowOpen(pixel, p, p + float2(h, 0), toPixel) - GameShadowOpen(pixel, p, p - float2(h, 0), toPixel),
+                          GameShadowOpen(pixel, p, p + float2(0, h), toPixel) - GameShadowOpen(pixel, p, p - float2(0, h), toPixel)) / (2.0 * h);
+        }
+
+        float2 GameShadowMove(float2 pixel, float2 p, float2x2 toPixel)
+        {
+            if (_Vig.y <= 0.0 || _Vig.x <= 0.0) return 0;
+            float open = GameShadowOpen(pixel, p, p, toPixel);
+            float2 grad = ShadowSlope(pixel, p, toPixel, 0.08) + ShadowSlope(pixel, p, toPixel, 0.25) + ShadowSlope(pixel, p, toPixel, 0.6);
+            float g = length(grad);
+            if (g < 1e-4) return 0;
+
+            float shut = saturate((1.0 - open - 0.1) / 0.9);
+            return -grad / g * (_Look.x * _Vig.z * shut * saturate(g / 0.1));
+        }
+
+        float2 Bend(float2 p, float2 target)
+        {
+            float2 d = target - p;
+            float room = max(ReadLimitAt(p) - length(p), 0.0);
+            return p + d * (room / max(room + length(d), 1e-5));
+        }
+
+        float2 RimShift(float2 p)
+        {
+            float gr = length(p);
+            float width = max(_Rim.y, 0.01);
+            float u = gr - (_Look.w - width);
+            if (u <= 0.0 || _Rim.x <= 0.0) return 0;
+            float sk = sqrt(3.0 * _Rim.x);
+            float shown = width / sk * atan(sk * u / width);
+            return p / max(gr, 1e-5) * (shown - u);
+        }
+
+        float2 Warped(float2 p, float tapK, float channel)
+        {
+
+            float2 s = _EyeShift.xy * (1.0 - saturate(_Rim.w));
+            float rho = max(_EyeShift.z, 0.05);
+            float2 dRim = RimShift(p);
+            if (_Rim.z > 0.5)
+            {
+                float2 q0 = (p - s) / rho;
+                float e2 = dot(q0, q0);
+                dRim *= 1.0 - saturate(e2 * e2) * saturate(_Look.x * 4.0);
+            }
+            float2 x = p + dRim;
+            float2 q = (x - s) / rho;
+            float r2 = dot(q, q);
+            float w = 1.0 + (_Look.x + tapK * _Look.z) * r2 * r2 + channel * _Look.y * r2 * sqrt(r2);
+            float2 eyeMove = Bend(x, s + q * w * rho) - x;
+
+            float2 shadowWant = gVigMove * (1.0 + tapK * _Look.z * 4.0 + channel * _Look.y * 4.0);
+            float want = length(shadowWant);
+            float2 shadowMove = 0;
+            if (want > 1e-6)
+            {
+                float2 dir = shadowWant / want;
+                float along = dot(x, dir);
+                float limit = ReadLimit();
+                float room = max(-along + sqrt(max(along * along - (dot(x, x) - limit * limit), 0.0)), 0.0);
+                shadowMove = dir * (want * room / max(want + room, 1e-5));
+            }
+
+            float2 read = x + lerp(eyeMove, shadowMove, saturate(gFollow));
+            return ClampRadius(read, max(ReadLimitAt(read), length(p)));
+        }
+
+        float2 PictureAt(float2 p)
+        {
+            return Warped(p, 0.0, 0.0);
+        }
+
+        float EdgeBlur(float gr)
+        {
+            return saturate(_Edge.y) * 4.0 * smoothstep(0.5, _Look.w, gr);
+        }
+
+        float3 GhostColour(float2 pixel, float2 p, float2x2 toPixel, float coarse)
+        {
+            float usable = ReadLimit();
+            float gr = length(p);
+            float2 gdir = gr > 1e-5 ? p / gr : float2(1, 0);
+            float3 ghost = 0;
+            float blurEdge = EdgeBlur(gr);
+            if (_Ghost.x > 0.0)
+            {
+
+                float2 pw = PictureAt(p);
+                float3 scale = max(_Ghost.y * float3(1.0 + _Ghost.z * 0.6, 1.0 + _Ghost.z, 1.0 - _Ghost.z), 0.05);
+                float lod = _Ghost3.w * coarse + blurEdge;
+                float2 sr = -pw / scale.r, sg = -pw / scale.g, sb = -pw / scale.b;
+                float3 main;
+                main.r = GhostLit(pixel, p, Safe(sr), toPixel, lod).r * (1.0 - smoothstep(usable * 0.9, usable, length(sr)));
+                main.g = GhostLit(pixel, p, Safe(sg), toPixel, lod).g * (1.0 - smoothstep(usable * 0.9, usable, length(sg)));
+                main.b = GhostLit(pixel, p, Safe(sb), toPixel, lod).b * (1.0 - smoothstep(usable * 0.9, usable, length(sb)));
+                ghost += main * _Ghost.x;
+            }
+            float2 at2 = p / -max(_Ghost2.z, 0.02);
+            float2 at3 = p / max(_Ghost3.y, 0.02);
+            if (_Ghost2.x > 0.0)
+                ghost += GhostLit(pixel, p, Safe(at2), toPixel, max(-log2(max(_Ghost2.z, 0.02)), 0.0) + _Ghost2.w * coarse + blurEdge)
+                    * (1.0 - smoothstep(usable * 0.9, usable, length(at2))) * _Ghost2.x;
+            if (_Ghost3.x > 0.0)
+                ghost += GhostLit(pixel, p, Safe(at3), toPixel, max(-log2(max(_Ghost3.y, 0.02)), 0.0) + _Ghost3.z * coarse + blurEdge)
+                    * (1.0 - smoothstep(usable * 0.9, usable, length(at3))) * _Ghost3.x;
+            return ghost;
+        }
+
+        float SteadyGain(float2 pixel)
+        {
+            float2 uv = pixel * _SteadyUv.xy;
+            float now = dot(tex2Dlod(_ScopeLensSteadyNow, float4(uv, 0, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+            float held = tex2Dlod(_ScopeLensSteadyHeld, float4(uv, 0, 0)).r;
+            float gain = now > 1e-9 ? clamp(held / now, 0.0, _Steady.w) : 1.0;
+            if (_Steady.z > 0.0)
+            {
+                float t = saturate(log2(max(held, 1e-12) / _Steady.y) / max(log2(_Steady.z / _Steady.y), 1e-3));
+                gain *= t * t * (3.0 - 2.0 * t);
+            }
+            return gain;
+        }
+
+        float3 BrightLights(v2f i)
+        {
+            float2 pixel = i.pos.xy;
+            float2 p = i.lens;
+            float2 dx = ddx(p);
+            float2 dy = ddy(p);
+            float det = dx.x * dy.y - dy.x * dx.y;
+            if (abs(det) < 1e-14) return 0;
+            float2x2 toPixel = float2x2(dy.y, -dy.x, -dx.y, dx.x) / det;
+            float coarse = max(log2(1.0 / max(length(dx), 1e-6)) - 1.0, 0.0);
+            p = ToQ(i.lens);
+            float average = Average(pixel, p, toPixel, coarse);
+            float3 c = max(tex2Dlod(_ScopeLensCopy, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rgb, 0.0);
+
+            if (_ReticleInfo.y > 0.5)
+            {
+                float2 uv = pixel * _ScopeLensCopy_TexelSize.xy;
+                float2 t1 = _ScopeLensCopy_TexelSize.xy;
+                float3 ret = 0;
+                float k = 4.0;
+
+                if (_ReticleInfo.z > 0.5)
+                {
+                    ret = tex2Dlod(_ScopeLensReticleMax, float4(uv, 0, 0)).rgb;
+                    k = 1.0;
+                }
+                else
+                {
+                    [unroll] for (int ry = -2; ry <= 2; ry++)
+                        [unroll] for (int rx = -2; rx <= 2; rx++)
+                            ret = max(ret, tex2Dlod(_ScopeLensReticle, float4(uv + (float2(rx, ry) * 2.0 - 0.5) * t1, 0, 0)).rgb);
+                }
+
+                float3 left = max(c - k * ret * saturate(_ReticleInfo.x), 0.0);
+                const float3 retLuma = float3(0.2126, 0.7152, 0.0722);
+                float before = dot(c, retLuma);
+                c *= before > 1e-6 ? saturate(dot(left, retLuma) / before) : 0.0;
+            }
+            float t = max(max(_Ghost.w * average, _Glare.y), 1e-3);
+
+            float inside = _ShapeInfo.x > 0.5 ? 1.0 - smoothstep(0.98, 1.02, length(p)) : 1.0;
+            float3 lights = c * saturate((dot(c, float3(0.2126, 0.7152, 0.0722)) - t) / t) * inside;
+
+            if (_Steady.x > 0.5) lights *= SteadyGain(i.pos.xy);
+            return lights;
+        }
+
+        v2f vertWide(appdata v)
+        {
+            v2f o;
+            float3 vtx = _LensCenterOS.xyz + (v.vertex.xyz - _LensCenterOS.xyz) * _LightWide * max(_DotWide, 1.0);
+            float4 world = mul(unity_ObjectToWorld, float4(vtx, 1.0));
+            o.pos = mul(NonJitteredProj, mul(UNITY_MATRIX_V, world));
+            float3 d = vtx - _LensCenterOS.xyz;
+            o.lens = float2(dot(d, _LensAxisU.xyz), dot(d, _LensAxisV.xyz)) / max(_LensRadiusOS, 1e-6);
+            return o;
+        }
+
+        half4 BlurLight(v2f i, float2 axis)
+        {
+            float2 uv = i.pos.xy * _LightLevel.zw;
+            float texels = 1.0 / max(length(ddx(i.lens)), 1e-6);
+            float4 sigma = max(_BlurSigma * texels, 0.3);
+            float k = min(ceil(3.0 * max(max(sigma.x, sigma.y), max(sigma.z, sigma.w))), 40.0);
+            float2 stepUv = axis * _LightLevel.zw;
+            float4 sum = tex2Dlod(_ScopeLensLightSrc, float4(uv, 0, 0));
+            float4 total = 1.0;
+            [loop] for (float n = 1.0; n <= k; n += 1.0)
+            {
+                float4 w = exp(-n * n / (2.0 * sigma * sigma));
+                sum += (tex2Dlod(_ScopeLensLightSrc, float4(uv + stepUv * n, 0, 0))
+                      + tex2Dlod(_ScopeLensLightSrc, float4(uv - stepUv * n, 0, 0))) * w;
+                total += 2.0 * w;
+            }
+            return half4((sum / total).rgb, (sum / total).a);
+        }
+
+        sampler2D _ScopeLensShapeSrc, _ScopeLensShapeSrc2, _ScopeLensParallaxHeights, _ScopeLensParallaxRatio;
+        float4 _ParallaxFrom, _ParallaxTo;
+        float _ParallaxMode;
+        #define BehindEyeCap 0.4
+        float2 PxDir(int j) { float a = j * (6.2831853 / 128.0); return float2(cos(a), sin(a)); }
+        float3 PxSrcA(int j) { return tex2Dlod(_ScopeLensShapeSrc, float4(((j & 127) + 0.5) / 128.0, 0.5, 0, 0)).rgb; }
+        float3 PxSrcB(int j) { return tex2Dlod(_ScopeLensShapeSrc2, float4(((j & 127) + 0.5) / 128.0, 0.5, 0, 0)).rgb; }
+        float PxFrontEdge(int j) { float3 a = PxSrcA(j); return max(a.g, a.r); }
+        float PxBehindEdge(int j) { return max(PxSrcB(j).g, PxSrcA(j).r); }
+        float2 PxMoved(float r, float h, int j, float3 to3)
+        {
+            float2 f = PxDir(j) * r;
+            float from = _ParallaxFrom.z, to = to3.z;
+            if (abs(h) < 1e-4 || abs(from) < 1e-3) return f;
+            float back = 1.0 - h / from;
+            float k = to / (to - h);
+            if (!(back > 0.05) || !(k > 0.2 && k < 5.0)) return f;
+            float2 b = _ParallaxFrom.xy + (f - _ParallaxFrom.xy) * back;
+            return to3.xy + (b - to3.xy) * k;
+        }
+
+        #define BehindShiftCap 0.15
+        #define BehindEyeMax 6.0
+        float3 PxBehindEye(float h)
+        {
+            float2 d = _ParallaxTo.xy - _ParallaxFrom.xy;
+            float len = length(d);
+            float cap = abs(h) < 1e-4 ? BehindEyeCap : clamp(BehindShiftCap * abs(_ParallaxFrom.z) / abs(h), BehindEyeCap, BehindEyeMax);
+            return float3(_ParallaxFrom.xy + d * (len > cap ? cap / len : 1.0), _ParallaxTo.z);
+        }
+
+        float3 PxBehindEyeOld()
+        {
+            float2 d = _ParallaxTo.xy - _ParallaxFrom.xy;
+            float len = length(d);
+            return float3(_ParallaxFrom.xy + d * (len > BehindEyeCap ? BehindEyeCap / len : 1.0), _ParallaxTo.z);
+        }
+        float2 PxOpeningPoint(int j, int which)
+        {
+            float frame = PxSrcA(j).r;
+            float3 h = tex2Dlod(_ScopeLensParallaxHeights, float4(((j & 127) + 0.5) / 128.0, 0.5, 0, 0)).rgb;
+            if (which == 1) return PxMoved(max(PxSrcB(j).g, frame), h.g, j, PxBehindEye(h.g));
+            if (which == 2) return PxMoved(max(PxSrcB(j).g, frame), h.b, j, PxBehindEyeOld());
+            return PxMoved(max(PxSrcA(j).g, frame), h.r, j, _ParallaxTo.xyz);
+        }
+
+        float PxRebin(int k, int which, float2 c)
+        {
+            float2 d = PxDir(k);
+            float best = -1.0;
+            float2 prev = PxOpeningPoint(127, which) - c;
+            [loop] for (int j = 0; j < 128; j++)
+            {
+                float2 cur = PxOpeningPoint(j, which) - c;
+                float2 e = cur - prev;
+                float den = d.x * e.y - d.y * e.x;
+                if (abs(den) > 1e-7)
+                {
+                    float u = (prev.x * e.y - prev.y * e.x) / den;
+                    float v = (prev.x * d.y - prev.y * d.x) / den;
+                    if (v >= -1e-4 && v <= 1.0 + 1e-4 && u > 0.0) best = max(best, u);
+                }
+                prev = cur;
+            }
+
+            if (best <= 0.0 && all(c == 0.0)) best = dot(PxOpeningPoint(k, which), d);
+            return best;
+        }
+        ENDCG
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment frag
+
+            half4 frag(v2f i) : SV_Target
+            {
+                float2 pixel = i.pos.xy;
+                float2 p = i.lens;
+                float4 original = tex2Dlod(_ScopeLensCopy, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0));
+
+                float2 dx = ddx(p);
+                float2 dy = ddy(p);
+                float det = dx.x * dy.y - dy.x * dx.y;
+                if (abs(det) < 1e-14) return original;
+                float2x2 toPixel = float2x2(dy.y, -dy.x, -dx.y, dx.x) / det;
+
+                float pixelSize = max(length(dx), 1e-6);
+                float lensPixels = 1.0 / pixelSize;
+                float coarse = max(log2(lensPixels) - 1.0, 0.0);
+                p = ToQ(i.lens);
+
+                float outsideFrame = 0.0;
+                if (_ShapeInfo.x > 0.5)
+                {
+                    float edgeAa = 1.5 * pixelSize / max(ShapeRadius(i.lens - ShapeCentre()), 1e-3);
+                    outsideFrame = smoothstep(1.0 - edgeAa, 1.0 + edgeAa, length(p));
+                    if (outsideFrame >= 1.0) return original;
+                }
+                float average = Average(pixel, p, toPixel, coarse);
+                const float3 luma = float3(0.2126, 0.7152, 0.0722);
+
+                float gr = length(p);
+                float2 gdir = gr > 1e-5 ? p / gr : float2(1, 0);
+                float usable = _Look.w;
+                gVigMove = GameShadowMove(pixel, p, toPixel);
+                gFollow = _Vig.y;
+
+                float lightOn = 1.0 - saturate(_LightOff);
+                float3 glare = 0;
+                if (_Glare.x > 0.0 && lightOn > 0.0)
+                {
+
+                    float blurred = max(coarse - 0.9, 0.0);
+                    float3 sum = 0;
+                    float2 where = 0;
+                    float weight = 0;
+                    [unroll] for (int n = 0; n < 13; n++)
+                    {
+                        float ang = n * 1.0471976 + (n > 6 ? 0.5235988 : 0.0);
+                        float rad = n == 0 ? 0.0 : (n > 6 ? 0.72 : 0.36);
+                        float2 at = float2(cos(ang), sin(ang)) * rad;
+
+                        float2 bpx = LensToPixel(pixel, p, at, toPixel);
+                        float3 extra = tex2Dlod(_ScopeLensBright, float4(bpx * _ScopeLensCopy_TexelSize.xy, 0, blurred)).rgb;
+                        float w = dot(extra, luma);
+                        sum += extra;
+                        where += at * w;
+                        weight += w;
+                    }
+                    float3 excess = sum / 13.0 * 1.6;
+                    float2 toLight = p - where / max(weight, 1e-5);
+                    float near = exp(-dot(toLight, toLight) * 1.2);
+
+                    glare += excess * _Glare.x * 2.0 * (0.35 + 0.65 * near) * (0.55 + 0.45 * Smudge(p * 2.7 + 3.1));
+                }
+
+                if (lightOn > 0.0)
+                {
+                    float w1 = max(_Arc2.x, 1e-3), w2 = max(_Arc2.z, 1e-3);
+                    float arcRim = ArcRim();
+                    float b1 = (gr - (arcRim - 0.5 * w1)) / w1;
+                    float b2 = (gr - (arcRim - 0.5 * w2)) / w2;
+                    float m1 = abs(b1) < 3.0 ? exp(-b1 * b1) : 0.0;
+                    float m2 = abs(b2) < 3.0 ? exp(-b2 * b2) : 0.0;
+                    bool arc1 = _Arc.x > 0.0;
+                    bool arc2 = _Arc.z > 0.0 && _Ghost.x > 0.0;
+                    bool stick1 = arc1 && _Stick.x > 0.0;
+                    bool stick2 = arc2 && _Stick.y > 0.0;
+                    if (stick1 || stick2)
+                    {
+
+                        float2 cover = tex2Dlod(_ScopeLensCover, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rg;
+                        float s1 = StickMask(cover.r, gr, w1, _Stick.x, _Stick.z, _Stick2.x);
+                        float s2 = StickMask(cover.g, gr, w2, _Stick.y, _Stick.w, _Stick2.y);
+                        if (stick1) m1 = max(m1, s1);
+                        if (stick2) m2 = max(m2, s2);
+                    }
+                    if (arc1 && m1 > 1e-3)
+                        glare += RimArc(pixel, p, toPixel, gdir, _Arc.y, _Arc2.y, lensPixels, false) * (_Arc.x * m1);
+                    if (arc2 && m2 > 1e-3)
+                        glare += RimArc(pixel, p, toPixel, gdir, _Arc.w, _Arc2.w, lensPixels, true) * (_Arc.z * _Ghost.x * m2);
+                }
+
+                float3 ghost = 0;
+                if (lightOn > 0.0) ghost = tex2Dlod(_ScopeLensGhost, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rgb * lightOn;
+
+                if (_Dust.y > 0.0 && lightOn > 0.0)
+                {
+                    float dust = 0;
+                    [loop] for (int layer = 0; layer < 7; layer++)
+                    {
+                        float4 a = _DustA[layer];
+                        float amount = _DustB[layer].x;
+                        if (a.w > 0.0 && amount > 0.0)
+                            dust += DustLayer(p, a, amount, layer + 1.0, pixelSize, _DustB[layer].yz);
+                    }
+                    if (dust > 0.0)
+                    {
+
+                        float reach = max(_Dust.x, 0.01);
+                        float4 lightMap = tex2Dlod(_ScopeLensLight, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0));
+                        float3 light = lightMap.rgb;
+
+                        if (_Dust.w > 0.0)
+                        {
+                            float lin = dot(light, luma);
+                            float power = pow(max(lightMap.a, 0.0) / PowerScale, 1.0 / _Dust.z);
+                            float sig = 0.5 * reach * lensPixels;
+                            float peak = lin;
+                            [unroll] for (int j = 0; j < 16; j++)
+                            {
+                                float ring = j < 8 ? 1.0 : 2.0;
+                                float ang = ((float)(j & 7) + (ring - 1.0) * 0.5) * 0.785398;
+                                float2 o = float2(cos(ang), sin(ang)) * (ring * sig);
+                                peak = max(peak, dot(tex2Dlod(_ScopeLensLight, float4((pixel + o) * _ScopeLensCopy_TexelSize.xy, 0, 0)).rgb, luma));
+                            }
+                            if (lin > 1e-7)
+                            {
+                                float top = _Dust.w * tanh(power / lin * peak / _Dust.w);
+                                light *= max(top / peak, 1.0);
+                            }
+                        }
+
+                        float spread = clamp(log2(max(reach * lensPixels, 1.0)), 0.0, coarse + 1.0);
+                        glare += light * exp2(spread * 0.5) * 0.12 * DustGain * _Dust.y * dust;
+                    }
+                }
+
+                glare *= lightOn;
+
+                float2 s = _EyeShift.xy;
+                float rho = max(_EyeShift.z, 0.05);
+                float2 q = (p - s) / rho;
+                float r = length(q);
+                float r2 = r * r;
+                float edge = r2 * r2;
+
+                float warp = 1.0 + _Look.x * edge;
+                float fringe = _Look.y * r2 * r;
+                float smear = _Look.z * edge;
+
+                float3 colour = 0;
+                [unroll] for (int tap = 0; tap < 5; tap++)
+                {
+                    float k = tap * 0.25 - 0.5;
+                    colour.r += Fetch(pixel, p, Warped(p, k, 1.0), toPixel).r;
+                    colour.g += Fetch(pixel, p, Warped(p, k, 0.0), toPixel).g;
+                    colour.b += Fetch(pixel, p, Warped(p, k, -1.0), toPixel).b;
+                }
+                colour *= 0.2;
+
+                float edgeBlur = EdgeBlur(gr);
+                float2 atR = Warped(p, 0.0, 1.0);
+                float2 atG = Warped(p, 0.0, 0.0);
+                float2 atB = Warped(p, 0.0, -1.0);
+                float3 lightSharp = float3(Lit(pixel, p, atR, toPixel, 0.0).r, Lit(pixel, p, atG, toPixel, 0.0).g, Lit(pixel, p, atB, toPixel, 0.0).b);
+                float3 lightSoft = lightSharp;
+                if (edgeBlur > 0.01)
+                    lightSoft = float3(Lit(pixel, p, atR, toPixel, edgeBlur).r, Lit(pixel, p, atG, toPixel, edgeBlur).g, Lit(pixel, p, atB, toPixel, edgeBlur).b);
+                float3 scene = max(colour - lightSharp, 0.0);
+
+                float soft = max(_Shadow.x, 1e-3);
+                float lit = 1.0 - smoothstep(1.0 - soft, 1.0, r);
+                float shadowMul = lerp(1.0 - saturate(_Shadow.y), 1.0, lit);
+                float lightMul = lerp(shadowMul, 1.0, saturate(_Edge.x));
+
+                float ghostMul = lightMul;
+                if (_Edge.w > 0.0)
+                {
+                    float seen = shadowMul;
+                    if (_Edge.z > 0.5) seen *= GameShadowSeen(pixel);
+                    ghostMul = lerp(lightMul, seen, saturate(_Edge.w));
+                }
+                colour = (scene + glare) * shadowMul + lightSoft * lightMul + ghost * ghostMul;
+
+                float shade = 1.0 - lit;
+                float offAxis = length(s);
+                if (_Tube.x > 0.0 && lightOn > 0.0 && shade > 0.002 && offAxis > 1e-3)
+                {
+                    float2 along = s / offAxis;
+                    float2 sideways = float2(-along.y, along.x);
+                    float2 t = _ScopeLensCopy_TexelSize.xy;
+                    float3 streak = 0;
+                    [unroll] for (int k = 0; k < 7; k++)
+                    {
+                        float2 there = Safe(p + along * ((k / 6.0 - 0.5) * 0.35));
+                        streak += tex2Dlod(_ScopeLensBright, float4(LensToPixel(pixel, p, there, toPixel) * t, 0, 1.5)).rgb;
+                    }
+                    streak /= 7.0;
+                    float u = dot(p, along) * _Tube.y;
+
+                    float column = floor(dot(p, sideways) * 7.0);
+                    float jitter = Hash22(float2(column, 7.0)).x * 0.35;
+                    float row = floor(u + jitter);
+                    float dash = step(frac(u + jitter), 0.5) * step(0.12, Hash22(float2(column, row)).y);
+                    colour += streak * dash * shade * _Tube.x * 3.0 * lightOn;
+                }
+
+                float ringAt = 1.0 - soft * 0.5;
+                float ringD = (r - ringAt) / max(_Shadow.w, 1e-3);
+                float ring = exp(-ringD * ringD);
+                float2 dir = r > 1e-4 ? q / r : float2(1, 0);
+                float angle = atan2(dir.y, dir.x);
+                float3 tint = lerp(float3(0.35, 1.0, 0.55), float3(1.0, 0.35, 0.85), 0.5 + 0.5 * sin(angle + 1.2));
+                float3 inside = Fetch(pixel, p, Safe(s + dir * (ringAt - 0.15) * rho), toPixel).rgb;
+                float3 centre = Fetch(pixel, p, Safe(s), toPixel).rgb;
+                float3 opposite = Fetch(pixel, p, Safe(s - dir * (ringAt - 0.15) * rho), toPixel).rgb;
+                float glow = dot(inside * 0.5 + centre * 0.25 + opposite * 0.25, luma);
+                colour += tint * ring * _Shadow.z * (glow + 0.02);
+
+                if (_Debug.x > 0.5)
+                {
+                    float stroke = 2.0 * pixelSize;
+                    float eyeR = length(p - _EyeShift.xy) / max(_EyeShift.z, 0.05);
+                    float2 centreAt = _EyeShift.xy * (1.0 - saturate(_Rim.w));
+                    colour = lerp(colour, float3(0.0, 4.0, 4.0), 1.0 - smoothstep(0.0, stroke, abs(eyeR - 1.0) * max(_EyeShift.z, 0.05)));
+                    colour = lerp(colour, float3(0.0, 4.0, 4.0), 1.0 - smoothstep(0.018, 0.018 + stroke, length(p - _EyeShift.xy)));
+                    colour = lerp(colour, float3(4.0, 0.0, 4.0), 1.0 - smoothstep(0.03, 0.03 + stroke, length(p - centreAt)));
+                    colour = lerp(colour, float3(4.0, 4.0, 0.0), 1.0 - smoothstep(0.012, 0.012 + stroke, length(p)));
+
+                    colour = lerp(colour, float3(4.0, 4.0, 4.0), 1.0 - smoothstep(0.0, stroke, abs(gr - ArcRim())));
+                    if (_Vig.x > 0.0)
+                    {
+                        float open = GameShadowOpen(pixel, p, p, toPixel);
+                        float fw = max(fwidth(open), 1e-4);
+                        colour = lerp(colour, float3(0.0, 4.0, 0.0), 1.0 - smoothstep(0.0, 1.5 * fw, abs(open - 0.5)));
+                    }
+                }
+
+                colour = lerp(colour, original.rgb, outsideFrame);
+                return half4(colour, original.a);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragBright
+
+            half4 fragBright(v2f i) : SV_Target
+            {
+                float3 b = BrightLights(i);
+                return half4(b, PowerLuma(b));
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragGhost
+
+            half4 fragGhost(v2f i) : SV_Target
+            {
+                float2 pixel = i.pos.xy;
+                float2 p = i.lens;
+                float2 dx = ddx(p);
+                float2 dy = ddy(p);
+                float det = dx.x * dy.y - dy.x * dx.y;
+                if (abs(det) < 1e-14) return half4(0, 0, 0, 1);
+                float2x2 toPixel = float2x2(dy.y, -dy.x, -dx.y, dx.x) / det;
+                float coarse = max(log2(1.0 / max(length(dx), 1e-6)) - 1.0, 0.0);
+                gVigMove = 0;
+                gFollow = 0;
+                p = ToQ(i.lens);
+                float3 g = GhostColour(pixel, p, toPixel, coarse);
+                return half4(g, PowerLuma(g));
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertWide
+            #pragma fragment fragDown
+
+            half4 fragDown(v2f i) : SV_Target
+            {
+                float2 uv = i.pos.xy * _LightLevel.zw;
+                float lod = max(_LightLevel.x - 1.0, 0.0);
+                float2 q = 0.5 * _LightLevel.zw;
+
+                float4 c = 0;
+                c += tex2Dlod(_ScopeLensBright, float4(uv + float2(q.x, q.y), 0, lod)) + tex2Dlod(_ScopeLensGhost, float4(uv + float2(q.x, q.y), 0, lod));
+                c += tex2Dlod(_ScopeLensBright, float4(uv + float2(-q.x, q.y), 0, lod)) + tex2Dlod(_ScopeLensGhost, float4(uv + float2(-q.x, q.y), 0, lod));
+                c += tex2Dlod(_ScopeLensBright, float4(uv + float2(q.x, -q.y), 0, lod)) + tex2Dlod(_ScopeLensGhost, float4(uv + float2(q.x, -q.y), 0, lod));
+                c += tex2Dlod(_ScopeLensBright, float4(uv - q, 0, lod)) + tex2Dlod(_ScopeLensGhost, float4(uv - q, 0, lod));
+                return half4(c * 0.25);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertWide
+            #pragma fragment fragBlurX
+            half4 fragBlurX(v2f i) : SV_Target { return BlurLight(i, float2(1, 0)); }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertWide
+            #pragma fragment fragBlurY
+            half4 fragBlurY(v2f i) : SV_Target { return BlurLight(i, float2(0, 1)); }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertWide
+            #pragma fragment fragDownCover
+
+            half4 fragDownCover(v2f i) : SV_Target
+            {
+                float2 uv = i.pos.xy * _LightLevel.zw;
+                float lod = max(_LightLevel.x - 1.0, 0.0);
+                float2 q = 0.5 * _LightLevel.zw;
+                const float3 luma = float3(0.2126, 0.7152, 0.0722);
+                float2 c = 0;
+                [unroll] for (int n = 0; n < 4; n++)
+                {
+                    float2 at = uv + float2(n & 1 ? q.x : -q.x, n & 2 ? q.y : -q.y);
+                    float2 lum = float2(dot(tex2Dlod(_ScopeLensBright, float4(at, 0, lod)).rgb, luma),
+                                        dot(tex2Dlod(_ScopeLensGhost, float4(at, 0, lod)).rgb, luma));
+
+                    c += 1.0 - exp(-lum / max(_Stick2.z, 0.02));
+                }
+                return half4(c * 0.25, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertWide
+            #pragma fragment fragDownArc
+
+            half4 fragDownArc(v2f i) : SV_Target
+            {
+                float2 uv = i.pos.xy * _LightLevel.zw;
+                float lod = max(_LightLevel.x - 1.0, 0.0);
+                float2 q = 0.5 * _LightLevel.zw;
+                float3 c = tex2Dlod(_ScopeLensBright, float4(uv + float2(q.x, q.y), 0, lod)).rgb
+                         + tex2Dlod(_ScopeLensBright, float4(uv + float2(-q.x, q.y), 0, lod)).rgb
+                         + tex2Dlod(_ScopeLensBright, float4(uv + float2(q.x, -q.y), 0, lod)).rgb
+                         + tex2Dlod(_ScopeLensBright, float4(uv - q, 0, lod)).rgb;
+                float a = 0;
+                if (dot(_PowSelect.xy, 1.0) > 0.0)
+                    a = dot(tex2Dlod(_ScopeLensBrightPow, float4(uv + float2(q.x, q.y), 0, lod)).rg
+                          + tex2Dlod(_ScopeLensBrightPow, float4(uv + float2(-q.x, q.y), 0, lod)).rg
+                          + tex2Dlod(_ScopeLensBrightPow, float4(uv + float2(q.x, -q.y), 0, lod)).rg
+                          + tex2Dlod(_ScopeLensBrightPow, float4(uv - q, 0, lod)).rg, _PowSelect.xy);
+                return half4(c * 0.25, a * 0.25);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertWide
+            #pragma fragment fragShadow
+
+            half4 fragShadow(v2f i) : SV_Target
+            {
+                float2 uv = i.pos.xy * _LightLevel.zw;
+                float2 q = 0.25 * _LightLevel.zw;
+                float v = 0;
+                v += tex2Dlod(_VigW, float4(uv + float2(q.x, q.y), 0, 0)).r - tex2Dlod(_VigB, float4(uv + float2(q.x, q.y), 0, 0)).r;
+                v += tex2Dlod(_VigW, float4(uv + float2(-q.x, q.y), 0, 0)).r - tex2Dlod(_VigB, float4(uv + float2(-q.x, q.y), 0, 0)).r;
+                v += tex2Dlod(_VigW, float4(uv + float2(q.x, -q.y), 0, 0)).r - tex2Dlod(_VigB, float4(uv + float2(q.x, -q.y), 0, 0)).r;
+                v += tex2Dlod(_VigW, float4(uv - q, 0, 0)).r - tex2Dlod(_VigB, float4(uv - q, 0, 0)).r;
+
+                float texel = length(ddx(i.lens));
+                float inside = 1.0 - smoothstep(1.0 - texel, 1.0 + texel, length(i.lens));
+                return half4(max(v * 0.25, 0.0), inside, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertShape
+            #pragma fragment fragShape
+
+            float _ShapeScale;
+
+            v2f vertShape(appdata v)
+            {
+                v2f o;
+                float3 d = v.vertex.xyz - _LensCenterOS.xyz;
+                o.lens = float2(dot(d, _LensAxisU.xyz), dot(d, _LensAxisV.xyz)) / max(_LensRadiusOS, 1e-6);
+                o.pos = float4(o.lens * _ShapeScale, 0.5, 1.0);
+                return o;
+            }
+
+            float4 fragShape(v2f i) : SV_Target
+            {
+                return float4(i.lens, 1.0, 1.0);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragDepthOnly
+            half4 fragDepthOnly(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragBrightPow
+            half4 fragBrightPow(v2f i) : SV_Target
+            {
+
+                float3 b = _Steady.x > 0.5 ? tex2Dlod(_ScopeLensBright, float4(i.pos.xy * _ScopeLensCopy_TexelSize.xy, 0, 0)).rgb : BrightLights(i);
+                return half4(PowLumaK(b, _PowK.x), PowLumaK(b, _PowK.y), 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertWide
+            #pragma fragment fragLift
+            half4 fragLift(v2f i) : SV_Target
+            {
+                const float3 luma = float3(0.2126, 0.7152, 0.0722);
+                float2 uv = i.pos.xy * _LightLevel.zw;
+                float4 here = tex2Dlod(_ScopeLensLightSrc, float4(uv, 0, 0));
+                float lin = dot(here.rgb, luma);
+                float texels = 1.0 / max(length(ddx(i.lens)), 1e-6);
+                float sig = _Lift.z * texels;
+                float peak = lin;
+                [unroll] for (int j = 0; j < 16; j++)
+                {
+                    float ring = j < 8 ? 1.0 : 2.0;
+                    float ang = ((float)(j & 7) + (ring - 1.0) * 0.5) * 0.785398;
+                    float2 o = float2(cos(ang), sin(ang)) * (ring * sig);
+                    peak = max(peak, dot(tex2Dlod(_ScopeLensLightSrc, float4(uv + o * _LightLevel.zw, 0, 0)).rgb, luma));
+                }
+                float lift = 1.0;
+                if (lin > 1e-7 && peak > 1e-7 && _Lift.y > 0.0)
+                {
+                    float power = pow(max(here.a, 0.0) / PowerScale, 1.0 / max(_Lift.x, 1.0));
+                    float top = _Lift.y * SafeTanh(power / lin * peak / _Lift.y);
+                    lift = clamp(top / peak, 1.0, max(_Lift.w, 1.0));
+                }
+                return half4(here.rgb * lift, lift);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragGhostSrc
+            half4 fragGhostSrc(v2f i) : SV_Target
+            {
+                float2 uv = i.pos.xy * _ScopeLensCopy_TexelSize.xy;
+                float3 b = tex2Dlod(_ScopeLensBright, float4(uv, 0, 0)).rgb;
+                float lift = tex2Dlod(_ScopeLensGhostLift, float4(uv, 0, 0)).a;
+                lift = lift >= 1.0 ? lift : 1.0;
+                lift = 1.0 + (lift - 1.0) * saturate(dot(b, float3(0.2126, 0.7152, 0.0722)) / 0.5);
+                return half4(b * lift, 0);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite On
+            ZTest LEqual
+            ColorMask 0
+
+            CGPROGRAM
+            #pragma vertex vertGlassDepth
+            #pragma fragment fragGlassDepth
+            v2f vertGlassDepth(appdata v)
+            {
+                v2f o;
+                float3 vtx = Widened(v.vertex.xyz);
+                float4 world = mul(unity_ObjectToWorld, float4(vtx, 1.0));
+                float4 view = mul(UNITY_MATRIX_V, world);
+                view.xyz *= 1.0 + 0.0001 / max(length(view.xyz), 1e-3);
+                o.pos = mul(NonJitteredProj, view);
+                o.lens = 0;
+                return o;
+            }
+            half4 fragGlassDepth(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertStrip
+            #pragma fragment fragParallax
+            #pragma target 3.5
+
+            v2f vertStrip(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            float4 fragParallax(v2f i) : SV_Target
+            {
+                int k = (int)floor(i.pos.x) & 127;
+                float3 a = PxSrcA(k), b = PxSrcB(k);
+                if (a.g <= 0.0 || b.g <= 0.0) return float4(1, a.r, 1, 1);
+                float ratio = 0.0, grown = 0.0;
+
+                float front = PxRebin(k, 0, 0.0), behindOld = PxRebin(k, 2, 0.0), behindEdge = PxRebin(k, 1, 0.0);
+                if (front > 0.0 && behindOld > 0.0 && behindEdge > 0.0)
+                {
+                    float aimed = min(PxFrontEdge(k), PxBehindEdge(k));
+                    ratio = (a.r + min(front, behindOld) - aimed) / max(a.r, 1e-3);
+
+                    float window = PxBehindEdge(k) <= PxFrontEdge(k) ? behindEdge : min(max(front, PxFrontEdge(k)), behindEdge);
+                    grown = (a.r + window - aimed) / max(a.r, 1e-3);
+                }
+                return float4(ratio, max(behindOld, 0.0), grown, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragUnused
+            half4 fragUnused(v2f i) : SV_Target { return 0; }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertStrip
+            #pragma fragment fragParallaxSmooth
+            #pragma target 3.5
+
+            v2f vertStrip(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            float3 Px(int j) { return tex2Dlod(_ScopeLensParallaxRatio, float4(((j & 127) + 0.5) / 128.0, 0.5, 0, 0)).rgb; }
+
+            float _FrameCap;
+
+            float4 fragParallaxSmooth(v2f i) : SV_Target
+            {
+                int k = (int)floor(i.pos.x) & 127;
+                float mode = tex2Dlod(_ScopeLensShapeCentre, float4(0.5, 0.5, 0, 0)).z;
+                float sum = 0.0, sumNear = 0.0, weights = 0.0;
+                [unroll] for (int s = -6; s <= 6; s++)
+                {
+                    float w = 7.0 - abs(s);
+                    float3 v = Px(k + s + 128);
+                    sum += w * (mode > 0.5 ? v.g : v.b);
+                    sumNear += w * v.b;
+                    weights += w;
+                }
+                float smoothed = sum / weights;
+
+                float2 uvNear = float2((k + 0.5) / 128.0, 0.5);
+                float plainNear = _ParallaxMode < 0.5 ? tex2Dlod(_ScopeLensShapeSrc, float4(uvNear, 0, 0)).r : tex2Dlod(_ScopeLensShapeSrc2, float4(uvNear, 0, 0)).r;
+                float nearAim = plainNear * (sumNear / weights);
+                if (_FrameCap > 0.5)
+                    nearAim -= saturate(1.5 - length(_ParallaxTo.xy - _ParallaxFrom.xy)) * max(plainNear - _WholeR[k], 0.0);
+                nearAim = max(nearAim, 0.02);
+                if (mode > 1.5) return float4(0.02, nearAim, 0, 1);
+
+                if (mode > 0.5) return float4(max(max(smoothed, _WholeR[k]), 0.02), nearAim, 0, 1);
+
+                return float4(nearAim, nearAim, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertStrip
+            #pragma fragment fragParallaxHeights
+            #pragma target 3.5
+
+            v2f vertStrip(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            bool FrontEnds(int j) { float3 a = PxSrcA(j); return a.g >= 0.97 * a.r && a.g <= 1.03 * a.r; }
+            bool BehindEnds(int j) { return PxSrcB(j).g <= 1.03 * PxSrcA(j).r; }
+
+            float4 fragParallaxHeights(v2f i) : SV_Target
+            {
+                int k = (int)floor(i.pos.x) & 127;
+                float fs = 0.0, bs = 0.0, bOld = 0.0, total = 0.0;
+                [loop] for (int s = -8; s <= 8; s++)
+                {
+                    int j = k + s + 128;
+                    float w = 9.0 - abs(s);
+                    total += w;
+                    if (FrontEnds(j)) fs += w * PxSrcA(j).b;
+                    bs += w * PxSrcB(j).b;
+                    if (BehindEnds(j)) bOld += w * PxSrcB(j).b;
+                }
+
+                return float4(fs / total, bs / total, bOld / total, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertStrip
+            #pragma fragment fragParallaxDecide
+            #pragma target 3.5
+
+            v2f vertStrip(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            float4 fragParallaxDecide(v2f i) : SV_Target
+            {
+                float lo = 1e9, loBehind = 1e9;
+                [loop] for (int j = 0; j < 128; j++)
+                {
+                    float2 v = tex2Dlod(_ScopeLensParallaxRatio, float4((j + 0.5) / 128.0, 0.5, 0, 0)).rg;
+                    lo = min(lo, v.r);
+                    loBehind = min(loBehind, v.g);
+                }
+                if (lo >= 0.35) return float4(0, 0, 0, 1);
+                return float4(0, 0, loBehind > 0.0 ? 1 : 2, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertStrip
+            #pragma fragment fragVisibleEdge
+            #pragma target 3.5
+
+            v2f vertStrip(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            sampler2D _ScopeLensDotDepth;
+            float4x4 _GlassToWorld;
+            float4 _VisCentre, _VisU, _VisV;
+            float4 _VisN;
+
+            #define FarCover 2.0
+
+            float2 GlassView(float2 p)
+            {
+                float3 os = _VisCentre.xyz + _VisU.xyz * p.x + _VisV.xyz * p.y;
+                float4 view = mul(UNITY_MATRIX_V, mul(_GlassToWorld, float4(os, 1.0)));
+                view.xyz *= 1.0 - max(_LensPull, 0.0) / max(length(view.xyz), 1e-3);
+                float4 clip = mul(NonJitteredProj, view);
+                if (clip.w <= 1e-5) return float2(0, 0);
+                float3 ndc = clip.xyz / clip.w;
+                float2 uv = float2(0.5 + 0.5 * ndc.x, 0.5 - 0.5 * ndc.y);
+                if (any(uv < 0.0) || any(uv > 1.0)) return float2(0, 0);
+                float body = tex2Dlod(_ScopeLensDotDepth, float4(uv, 0, 0)).r;
+            #if defined(UNITY_REVERSED_Z)
+                if (ndc.z >= body) return float2(1, 0);
+            #else
+                if (ndc.z <= body) return float2(1, 0);
+            #endif
+
+                float den = body * NonJitteredProj[3][2] - NonJitteredProj[2][2];
+                if (abs(den) < 1e-9 || abs(view.z) < 1e-6) return float2(0, 0);
+                float zBody = (NonJitteredProj[2][3] - body * NonJitteredProj[3][3]) / den;
+                float along = length(view.xyz) * saturate(1.0 - zBody / view.z);
+                float3 normalV = normalize(mul((float3x3)UNITY_MATRIX_V, mul((float3x3)_GlassToWorld, _VisN.xyz)));
+                float h = along * abs(dot(normalize(view.xyz), normalV)) / max(_VisN.w, 1e-6);
+                return float2(0, h);
+            }
+
+            sampler2D _ScopeLensFrameBlend;
+
+            float SeenEdge(int k, float unseen)
+            {
+                float whole = max(_WholeR[k], 0.05);
+                float2 d = PxDir(k);
+                float step = whole / 64.0;
+                float lo = -1.0;
+                bool underFar = false;
+                [loop] for (int s = 0; s < 64; s++)
+                {
+                    float r = whole - s * step;
+                    float2 g = GlassView(d * r);
+                    if (g.x > 0.5) { lo = r; break; }
+
+                    if (g.y > FarCover) { lo = r; underFar = true; break; }
+                }
+                if (lo <= 0.0) return unseen;
+                float hi = min(lo + step, whole);
+                if (!underFar && lo < whole)
+                {
+                    [unroll] for (int b = 0; b < 5; b++)
+                    {
+                        float m = 0.5 * (lo + hi);
+                        if (GlassView(d * m).x > 0.5) lo = m; else hi = m;
+                    }
+                }
+                return lo;
+            }
+
+            float4 fragVisibleEdge(v2f i) : SV_Target
+            {
+                int k = (int)floor(i.pos.x) & 127;
+                float2 strip = tex2Dlod(_ScopeLensShapeSrc, float4((k + 0.5) / 128.0, 0.5, 0, 0)).rg;
+                float input = strip.r, nearAim = strip.g;
+                float mode = tex2Dlod(_ScopeLensShapeCentre, float4(0.5, 0.5, 0, 0)).z;
+                float blend = saturate(tex2Dlod(_ScopeLensFrameBlend, float4(0.5, 0.5, 0, 0)).r);
+                if (mode > 1.5) return float4(input, 0, 0, 1);
+                if (blend <= 0.0) return float4(nearAim, 0, 0, 1);
+
+                float unseen = mode > 0.5 ? input : max(_WholeR[k], nearAim);
+                float edge = SeenEdge(k, unseen);
+                return float4(max(lerp(nearAim, edge, blend), 0.02), 0, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertStrip
+            #pragma fragment fragFrameBlend
+            #pragma target 3.5
+
+            v2f vertStrip(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            sampler2D _ScopeLensFrameBlendPrev;
+            float _FrameBlendStep;
+
+            float4 fragFrameBlend(v2f i) : SV_Target
+            {
+                float mode = tex2Dlod(_ScopeLensShapeCentre, float4(0.5, 0.5, 0, 0)).z;
+                float target = mode > 0.5 && mode < 1.5 ? 1.0 : 0.0;
+                if (mode > 1.5) target = 0.0;
+                if (_FrameBlendStep >= 1.0) return float4(target, 0, 0, 1);
+                float prev = saturate(tex2Dlod(_ScopeLensFrameBlendPrev, float4(0.5, 0.5, 0, 0)).r);
+                return float4(prev + clamp(target - prev, -_FrameBlendStep, _FrameBlendStep), 0, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertMax
+            #pragma fragment fragLightMax
+            #pragma target 4.5
+
+            Texture2D<float4> _LightMaxSrc;
+            float4 _LightMaxSize;
+
+            v2f vertMax(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            float4 fragLightMax(v2f i) : SV_Target
+            {
+                int2 start = int2(floor(i.pos.xy)) * 8;
+                int2 last = int2(_LightMaxSize.xy) - 1;
+                float peak = 0.0;
+                [unroll] for (int y = 0; y < 8; y++)
+                    [unroll] for (int x = 0; x < 8; x++)
+                    {
+                        float3 c = _LightMaxSrc.Load(int3(min(start + int2(x, y), last), 0)).rgb;
+                        peak = max(peak, max(c.r, max(c.g, c.b)));
+                    }
+                return float4(peak, 0, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertHold
+            #pragma fragment fragSteadyHold
+
+            sampler2D _ScopeLensSteadyPrev;
+            float _SteadyBlend;
+
+            v2f vertHold(appdata v)
+            {
+                v2f o;
+                o.pos = float4(v.vertex.xy, 0.5, 1.0);
+                o.lens = 0;
+                return o;
+            }
+
+            float4 fragSteadyHold(v2f i) : SV_Target
+            {
+                float2 uv = i.pos.xy * _LightLevel.zw;
+                float now = dot(tex2Dlod(_ScopeLensSteadyNow, float4(uv, 0, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+                float prev = tex2Dlod(_ScopeLensSteadyPrev, float4(uv, 0, 0)).r;
+                return float4(lerp(prev, now, saturate(_SteadyBlend)), 0, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest LEqual
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragSteadyApply
+
+            half4 fragSteadyApply(v2f i) : SV_Target
+            {
+                float2 t = _ScopeLensCopy_TexelSize.xy;
+                float2 uv = i.pos.xy * t;
+                float3 b = tex2Dlod(_ScopeLensBrightRaw, float4(uv, 0, 0)).rgb;
+                const float2 dirs[4] = { float2(1, 0), float2(0, 1), float2(1, 1), float2(1, -1) };
+                [unroll] for (int k = 0; k < 4; k++)
+                    [unroll] for (int d = 1; d <= 3; d++)
+                    {
+                        float3 a = tex2Dlod(_ScopeLensBrightRaw, float4(uv + dirs[k] * d * t, 0, 0)).rgb;
+                        float3 c = tex2Dlod(_ScopeLensBrightRaw, float4(uv - dirs[k] * d * t, 0, 0)).rgb;
+                        b = max(b, min(a, c));
+                    }
+                if (_Steady.x > 0.5) b *= SteadyGain(i.pos.xy);
+                return half4(b, PowerLuma(b));
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragReticleMax
+            #pragma target 4.5
+
+            Texture2D<float4> _ReticleMaxSrc;
+            float4 _ReticleMaxDir;
+
+            float4 fragReticleMax(v2f i) : SV_Target
+            {
+                int2 at = int2(floor(i.pos.xy));
+                int2 step = int2(_ReticleMaxDir.xy);
+                int2 last = int2(_ScopeLensCopy_TexelSize.zw) - 1;
+                float3 top = 0;
+
+                [unroll] for (int n = -1; n <= 1; n++)
+                    top = max(top, _ReticleMaxSrc.Load(int3(clamp(at + step * n, int2(0, 0), last), 0)).rgb);
+                return float4(top, 1);
+            }
+            ENDCG
+        }
+    }
+    Fallback Off
+}
