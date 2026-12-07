@@ -49,7 +49,23 @@ A BepInEx client mod for **SPT 4.1.6**.
 
 ## Which sights
 
-The effects come from built-in data for each sight: about 120 scope lenses and 115 red dot / reflex glasses, vanilla and modded. **A sight that is not in the built-in list gets no effect at all**, so nothing looks wrong on sights it does not know. Newer versions of the mod can add more sights.
+The effects come from built-in data for each sight: about 120 scope lenses and 115 red dot / reflex glasses, vanilla and modded. **A sight that is not included in the below mods will only have vanilla effect**. Newer versions of these mods can add more sights.
+
+Supported sights mod list :
+
+[WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport)
+
+[WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0)
+
+[Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium)
+
+[Eco's WW2 Pack](https://sp-mod.com/mod/2884/ecos-ww2-pack)
+
+[Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons)
+
+[Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium)
+
+[ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi)
 
 ## Settings (F12)
 
@@ -68,7 +84,7 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 ## Requirements
 
 - SPT 4.1.6. BepInEx comes with SPT.
-- [WTT - ContentBackport](https://github.com/WelcomeToThursday/WTT-Backport) is recommended. [Stance Overhaul](https://github.com/space-commits/spt-stance-overhaul), [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0), [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium), [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons), [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) and [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) are optional.
+- [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) is recommended. [Stance Overhaul](https://github.com/space-commits/spt-stance-overhaul), [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0), [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium), [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons), [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) and [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) are optional.
 
 ## Install
 
