@@ -85,6 +85,7 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 - SPT 4.1.6.
 - Recommeded : [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) , [Stance Overhaul](https://github.com/space-commits/spt-stance-overhaul).
+
   The built-in data was made with [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) sight models.
 - Optional : [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0) , [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium) , [Eco's WW2 Pack](https://sp-mod.com/mod/2884/ecos-ww2-pack) , [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons) , [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) , [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi).
 
