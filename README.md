@@ -24,7 +24,7 @@ A BepInEx client mod for **SPT 4.1.6**.
 
 **Walther MRS**
 
-![MRS](mrs%20glas%202.gif)
+![MRS](mrs%20glass-2.gif)
 
 ## What it does
 
