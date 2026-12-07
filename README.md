@@ -83,8 +83,9 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 ## Requirements
 
-- SPT 4.1.6. BepInEx comes with SPT.
-- [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) is recommended. [Stance Overhaul](https://github.com/space-commits/spt-stance-overhaul), [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0), [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium), [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons), [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) and [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) are optional.
+- SPT 4.1.6.
+- [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) and [Stance Overhaul](https://github.com/space-commits/spt-stance-overhaul) are recommended.
+- [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0), [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium), [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons), [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) and [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) are optional.
 
 ## Install
 
