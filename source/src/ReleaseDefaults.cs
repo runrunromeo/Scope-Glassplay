@@ -94,6 +94,8 @@ namespace ScopeLensEffects
             "8.7 Dust Layer 7", "Dust 7 Blur", "0.66",
             "8.7 Dust Layer 7", "Dust 7 Opacity", "0.04",
             "8.7 Dust Layer 7", "Dust 7 Amount", "0.1",
+            "9. Red Dot / Reflex", "Light Leak Past Frame", "0.3",
+            "9. Red Dot / Reflex", "1x Sight Effect In Magnifier Mode", "true",
             "9. Red Dot / Reflex", "Red Dot Effects", "true",
             "9. Red Dot / Reflex", "Frame Follows The View", "true",
             "9. Red Dot / Reflex", "Frame Keeps Aimed Shape", "true",

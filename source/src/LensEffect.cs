@@ -35,6 +35,7 @@ namespace ScopeLensEffects
         private static readonly int RimId = Shader.PropertyToID("_Rim");
         private static readonly int DebugId = Shader.PropertyToID("_Debug");
         private static readonly int ArcRimId = Shader.PropertyToID("_ArcRim");
+        private static readonly int ArcShapeId = Shader.PropertyToID("_ArcShape");
         private static readonly int CamTexId = Shader.PropertyToID("_CamTex");
         private static readonly int VigWId = Shader.PropertyToID("_VigW");
         private static readonly int VigBId = Shader.PropertyToID("_VigB");
@@ -125,6 +126,7 @@ namespace ScopeLensEffects
             if (command == null || lens == null || camera == null || targets == null || targets.Length == 0) return;
             RenderTexture target = targets[0];
             if (target == null || depth == null || !Describe(lens)) return;
+            Step("lens described");
             if (target.antiAliasing > 1 || SystemInfo.copyTextureSupport == CopyTextureSupport.None)
             {
                 if (!warnedCopy)
@@ -143,11 +145,16 @@ namespace ScopeLensEffects
                 (Settings.GhostStrength.Value > 0f || Settings.Ghost2Strength.Value > 0f || Settings.Ghost3Strength.Value > 0f);
             vigReady = (Settings.EdgeFollowsShadow.Value > 0f || ghostsUse) && nativeMaterial != null && camTex != null;
             if (lens != vigLens) { vigLens = lens; vigK = 0f; nextVigReadback = 0; vigBaseValid = false; }
+            Step("shader and textures checked");
             if (!scopeShown.ContainsKey(lens)) RecallScope(lens);
+            Step("saved scope recalled");
+
+            if (FtoCompat.LockedThisFrame && !scopeShown.ContainsKey(lens)) return;
 
             if (!scopeShown.ContainsKey(lens)) return;
             ApplyPictureFit(lens);
             UpdateMaterial(lens, camera);
+            Step("settings and eye position");
 
             command.BeginSample("Scope Lens Effects");
             command.SetGlobalFloat(DotWideId, 1f);
@@ -155,18 +162,28 @@ namespace ScopeLensEffects
 
             command.GenerateMips(copy);
             if (vigReady) RecordGameShadow(command, lens, target, camTex);
+            Step("game shadow");
 
             bool reticle = false;
+            scopeUnmarked = false;
+            unmarkedIsCopy = false;
+            reticleMaxFinal = 0;
             try { reticle = RecordScopeReticle(command, lens, target, camTex); }
             catch (Exception error) { FailScopeReticle(error); }
-            material.SetVector(ReticleInfoId, new Vector4(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value), reticle ? 1f : 0f, reticle ? 1f : 0f, 0f));
+            bool unmarked = reticle && scopeUnmarked;
+            material.SetVector(ReticleInfoId, new Vector4(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value), reticle ? 1f : 0f, reticle ? 1f : 0f, unmarked ? 1f : 0f));
+            material.SetVector(FtoClipId, FtoClipFor(lens, camera, target));
+            Step("reticle");
             RecordChain(command, lens, camera, target, new RenderTargetIdentifier(depth), depth);
+            Step("effect chain");
             if (reticle)
             {
                 command.ReleaseTemporaryRT(ReticleId);
                 command.ReleaseTemporaryRT(ReticleMaxAId);
                 command.ReleaseTemporaryRT(ReticleMaxBId);
             }
+            if (scopeUnmarked && !unmarkedIsCopy) command.ReleaseTemporaryRT(UnmarkedId);
+            scopeUnmarked = unmarkedIsCopy = false;
             if (vigReady)
             {
                 command.ReleaseTemporaryRT(VigAId);
@@ -196,14 +213,232 @@ namespace ScopeLensEffects
                 "turned off for this session, the other effects carry on");
         }
 
+        private static Renderer glassLens;
+        private static readonly List<Renderer> glassReticles = new List<Renderer>();
+        private static readonly List<int> glassSubs = new List<int>();
+        private const string CollimatorShaderName = "CW FX/Collimator";
+
+        private static void FindGlassReticles(Renderer lens)
+        {
+            if (lens == glassLens) return;
+            glassLens = lens;
+            glassReticles.Clear();
+            glassSubs.Clear();
+
+            Transform root = lens.transform;
+            while (root.parent != null && !root.parent.name.StartsWith("mod_", StringComparison.OrdinalIgnoreCase)) root = root.parent;
+            if (root.parent == null) root = lens.transform.parent != null ? lens.transform.parent : lens.transform;
+            var names = new List<string>();
+            foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
+            {
+                if (r == null || r == lens) continue;
+                Material[] mats = r.sharedMaterials;
+                for (int s = 0; s < mats.Length; s++)
+                {
+                    if (mats[s] == null || mats[s].shader == null || mats[s].shader.name != CollimatorShaderName) continue;
+                    glassReticles.Add(r);
+                    glassSubs.Add(s);
+                    names.Add(r.name + (mats.Length > 1 ? "#" + s : ""));
+                }
+            }
+            if (names.Count > 0)
+                Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': {names.Count} red dot / reflex glass(es) in the same sight " +
+                    $"({string.Join(", ", names.ToArray())} under '{root.name.Replace("(Clone)", "")}'): their reticles are taken out with the scope reticle " +
+                    "where the scope sees them (a magnifier behind a holo / red dot)");
+        }
+
+        private static int ActiveGlassReticles()
+        {
+            int n = 0;
+            for (int i = 0; i < glassReticles.Count; i++)
+                if (glassReticles[i] != null && glassReticles[i].gameObject.activeInHierarchy) n++;
+            return n;
+        }
+
         private static bool RecordScopeReticle(CommandBuffer command, Renderer lens, RenderTexture target, Texture camTex)
         {
             scopeRecordFrame = Time.frameCount;
-            if (scopeReticleDisabled || Settings.ScopeReticleLight.Value >= 1f || nativeMaterial == null || camTex == null) return false;
+            bool fto = FtoCompat.LockedThisFrame;
+            if (scopeReticleDisabled || Settings.ScopeReticleLight.Value >= 1f) return false;
+            FindGlassReticles(lens);
+
+            if (fto)
+            {
+                EnsureRetrice();
+                return RecordFtoReticle(command, lens, target);
+            }
+            if (nativeMaterial == null || camTex == null) return false;
+            EnsureRetrice();
+
+            bool fresh = scopeReticle != null && scopeReticle.IsCreated() && Time.frameCount - scopeReticleFrame <= 2;
+
+            Texture source = fresh ? scopeReticle : Texture2D.blackTexture;
+            command.GetTemporaryRT(ReticleId, target.width, target.height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+            command.SetRenderTarget(new RenderTargetIdentifier(ReticleId));
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.SetGlobalTexture(CamTexId, source);
+            command.DrawRenderer(lens, nativeMaterial);
+            command.SetGlobalTexture(CamTexId, camTex);
+
+            scopeUnmarked = !fresh && nativeMaterial.passCount == 5;
+            if (scopeUnmarked)
+            {
+                command.GetTemporaryRT(UnmarkedId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                command.SetRenderTarget(new RenderTargetIdentifier(UnmarkedId));
+                command.ClearRenderTarget(false, true, Color.clear);
+                for (int pass = 0; pass < 4; pass++) command.DrawRenderer(lens, nativeMaterial, 0, pass);
+                command.SetGlobalTexture(UnmarkedId, new RenderTargetIdentifier(UnmarkedId));
+                if (notedUnmarked.Add(lens))
+                    Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': its reticle is the lens's own marks, laid over the picture; " +
+                        "lights under them are read from the lens drawn without its marks (game passes 0-3), so a light behind the reticle keeps its ghost");
+            }
+            else if (!fresh && notedUnmarked.Add(lens))
+                Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': marks only, but its lens shader has {nativeMaterial.passCount} passes (not 5): " +
+                    "lights under the marks are not read without them");
+            RecordReticleMax(command, lens, target);
+            NoteScopeReticle(lens, fresh);
+            return true;
+        }
+
+        private static RenderTexture beforeFtoLens;
+        private static int beforeFtoLensFrame = -100;
+        private static readonly HashSet<Renderer> notedBeforeFto = new HashSet<Renderer>(), notedNoBeforeFto = new HashSet<Renderer>();
+
+        private static bool unmarkedIsCopy;
+
+        internal static void BeforeFtoLens(SSAAPropagator ssaa, CommandBuffer command)
+        {
+            try
+            {
+                Renderer lens = LensHook.Lens(ssaa);
+                Material native = LensHook.NativeMaterial(ssaa);
+                RenderTexture[] targets = LensHook.HdrTargets(ssaa);
+                if (command == null || lens == null || native == null || native.passCount != 5 || targets == null || targets.Length == 0 || targets[0] == null) return;
+                if (scopeReticleDisabled || Settings.ScopeReticleLight.Value >= 1f || !FtoCompat.Locked(lens)) return;
+                RenderTexture target = targets[0];
+                if (target.antiAliasing > 1) return;
+                if (beforeFtoLens == null || beforeFtoLens.width != target.width || beforeFtoLens.height != target.height || beforeFtoLens.graphicsFormat != target.graphicsFormat)
+                {
+                    if (beforeFtoLens != null) { beforeFtoLens.Release(); Object.Destroy(beforeFtoLens); }
+                    RenderTextureDescriptor descriptor = target.descriptor;
+                    descriptor.depthBufferBits = 0;
+                    descriptor.msaaSamples = 1;
+                    descriptor.useMipMap = false;
+                    descriptor.autoGenerateMips = false;
+                    descriptor.enableRandomWrite = false;
+                    descriptor.bindMS = false;
+                    beforeFtoLens = new RenderTexture(descriptor) { name = "Scope Lens Before FTO Lens", hideFlags = HideFlags.HideAndDontSave, filterMode = FilterMode.Point };
+                    beforeFtoLens.Create();
+                }
+                command.CopyTexture(target, 0, 0, beforeFtoLens, 0, 0);
+                beforeFtoLensFrame = Time.frameCount;
+            }
+            catch (Exception error) { FailScopeReticle(error); }
+        }
+
+        private static readonly int FtoClipId = Shader.PropertyToID("_FtoClip");
+        private static readonly int DotLeakId = Shader.PropertyToID("_DotLeak");
+
+        private static Vector4 FtoClipFor(Renderer lens, Camera camera, RenderTexture target)
+        {
+            if (!FtoCompat.LockedThisFrame) return Vector4.zero;
+            if (!FtoCompat.TryPictureDisc(out float radiusInternal, out float internalWidth, out string why) || internalWidth < 1f)
+            {
+                return Vector4.zero;
+            }
+            float radiusPx = radiusInternal * target.width / internalWidth;
+            float mode = Settings.HideFtoLeaks ? 2f : 1f;
+            EnsureFtoClear();
+            return new Vector4(mode, radiusPx, 0f, 0f);
+        }
+
+        private const int FtoClearPass = 39;
+        private static readonly int ClearS0Id = Shader.PropertyToID("_SgClearS0"), ClearJinvId = Shader.PropertyToID("_SgClearJinv"),
+            ClearParamsId = Shader.PropertyToID("_SgClearParams");
+        private static CommandBuffer ftoClearBuffer;
+        private static Camera ftoClearCamera;
+        private static bool ftoClearHooked, ftoClearFailed;
+
+        private static void EnsureFtoClear()
+        {
+            if (ftoClearHooked || ftoClearFailed) return;
+            ftoClearHooked = true;
+            Camera.onPreRender += FtoClearPreRender;
+        }
+
+        private static void FtoClearPreRender(Camera camera)
+        {
+            if (ftoClearFailed || camera == null) return;
+            try
+            {
+                Camera optic = FtoCompat.OpticCamera();
+                if (optic == null || camera != optic) return;
+                if (ftoClearCamera != optic)
+                {
+                    if (ftoClearCamera != null && ftoClearBuffer != null) ftoClearCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, ftoClearBuffer);
+                    if (ftoClearBuffer == null) ftoClearBuffer = new CommandBuffer { name = "Scope Lens Effects: FTO picture leftovers" };
+                    optic.AddCommandBuffer(CameraEvent.AfterEverything, ftoClearBuffer);
+                    ftoClearCamera = optic;
+                }
+                ftoClearBuffer.Clear();
+                if (material == null || !Settings.HideFtoLeaks || !Plugin.On || Disabled || !FtoCompat.LockedThisFrame) return;
+                if (!FtoCompat.TryOpticDisc(out Vector4 s0, out Vector4 jinv, out Vector4 parameters)) return;
+
+                if (Mathf.Abs(optic.pixelWidth - parameters.x) > 0.5f || Mathf.Abs(optic.pixelHeight - parameters.x) > 0.5f) return;
+                ftoClearBuffer.SetGlobalVector(ClearS0Id, s0);
+                ftoClearBuffer.SetGlobalVector(ClearJinvId, jinv);
+                ftoClearBuffer.SetGlobalVector(ClearParamsId, parameters);
+                ftoClearBuffer.DrawProcedural(Matrix4x4.identity, material, FtoClearPass, MeshTopology.Triangles, 3);
+            }
+            catch (Exception error)
+            {
+                ftoClearFailed = true;
+                if (ftoClearBuffer != null) ftoClearBuffer.Clear();
+                Plugin.Log.LogWarning($"[ScopeLens] FuckTheseOptics leftovers not hidden for this session ({error.GetType().Name}: {error.Message})");
+            }
+        }
+
+        private static bool scopeUnmarked;
+        private static readonly int UnmarkedId = Shader.PropertyToID("_ScopeLensUnmarked");
+        private static readonly HashSet<Renderer> notedUnmarked = new HashSet<Renderer>();
+
+        private static readonly HashSet<Renderer> notedMarksOnly = new HashSet<Renderer>();
+
+        private static void NoteScopeReticle(Renderer lens, bool drawn)
+        {
+            if (!drawn)
+            {
+                if (notedMarksOnly.Add(lens))
+                    Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': no separate reticle drawn (" +
+                        (retrice == null ? "no scope reticle drawer" : "the scope's reticle mesh is off or missing, no red dot glass on") +
+                        "): the lens's own lit marks are taken out of the effects' light " +
+                        $"({(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value)) * 100f:0} %; material '{(nativeMaterial != null ? nativeMaterial.name : "none")}')");
+                return;
+            }
+            if (!notedScopeReticle.Add(lens) || retrice == null) return;
+            SkinnedMeshRenderer mesh = LensHook.RetriceRenderer(retrice);
+            Material reticleMaterial = LensHook.RetriceMaterial(retrice);
+            Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': reticle light taken out of the effects " +
+                $"({(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value)) * 100f:0} %; reticle " +
+                $"'{(mesh != null && mesh.sharedMesh != null ? mesh.sharedMesh.name : "none")}', material '{(reticleMaterial != null ? reticleMaterial.name : "none")}' " +
+                $"shader '{(reticleMaterial != null && reticleMaterial.shader != null ? reticleMaterial.shader.name : "none")}', " +
+                $"red dot / reflex glass reticles drawn with it {ActiveGlassReticles()}, scope picture " +
+                $"{(scopeReticle != null ? scopeReticle.width + "x" + scopeReticle.height : "none")})");
+        }
+
+        private static bool EnsureRetrice()
+        {
             if (retrice == null && Time.unscaledTime >= nextRetriceSearch)
             {
                 nextRetriceSearch = Time.unscaledTime + 2f;
-                retrice = Object.FindObjectOfType<EFT.CameraControl.OpticRetrice>();
+
+                foreach (Camera camera in Camera.allCameras)
+                {
+                    if (camera == null) continue;
+                    var found = camera.GetComponent<EFT.CameraControl.OpticRetrice>();
+                    if (found != null) { retrice = found; break; }
+                }
+                if (retrice == null) retrice = Object.FindObjectOfType<EFT.CameraControl.OpticRetrice>();
             }
             if (retrice == null) return false;
             Camera scopeCamera = LensHook.RetriceCamera(retrice);
@@ -222,40 +457,115 @@ namespace ScopeLensEffects
                 Camera.onPreCull += RetricePreCull;
                 retriceHooked = true;
             }
+            return true;
+        }
 
-            if (scopeReticle == null || !scopeReticle.IsCreated() || Time.frameCount - scopeReticleFrame > 2) return false;
+        private static readonly int FtoS0Id = Shader.PropertyToID("_SgFtoS0"), FtoFrameId = Shader.PropertyToID("_SgFtoFrame"),
+            FtoParamsId = Shader.PropertyToID("_SgFtoParams"), FtoReticleBaseId = Shader.PropertyToID("_SgFtoReticleBase");
+        private const int FtoReticlePass = 38;
+
+        private static readonly int FtoModeId = Shader.PropertyToID("_SgFtoMode");
+        private static readonly HashSet<string> notedFtoSource = new HashSet<string>();
+
+        private static bool RecordFtoReticle(CommandBuffer command, Renderer lens, RenderTexture target)
+        {
+            if (!FtoCompat.TryReticle(out Vector4 s0, out Vector4 frame, out Vector4 parameters, out Texture reticleBase, out string why))
+            {
+                NoteFtoSource(lens, "none", "no reticle light taken out: " + why);
+                return false;
+            }
+            bool own = false;
+            Texture source = reticleBase;
+
+            if (source != null && ActiveGlassReticles() > 0) source = null;
+            if (source == null)
+            {
+                bool fresh = scopeReticle != null && scopeReticle.IsCreated() && Time.frameCount - scopeReticleFrame <= 2 &&
+                    Mathf.Abs(scopeReticle.width - parameters.x) < 0.5f && Mathf.Abs(scopeReticle.height - parameters.x) < 0.5f;
+                if (!fresh)
+                {
+                    NoteFtoSource(lens, "none-own", "no separate reticle this frame (" + why + "; our own reticle picture " +
+                        (scopeReticle == null ? "not drawn yet" : scopeReticle.width + "x" + scopeReticle.height + ", " + (Time.frameCount - scopeReticleFrame) + " frames old") +
+                        ", FTO picture " + parameters.x.ToString("0") + " px): only the lens's own lit marks taken out");
+                }
+                else
+                {
+                    own = true;
+                    source = scopeReticle;
+                }
+            }
             command.GetTemporaryRT(ReticleId, target.width, target.height, 0, FilterMode.Bilinear, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
             command.SetRenderTarget(new RenderTargetIdentifier(ReticleId));
             command.ClearRenderTarget(false, true, Color.clear);
-            command.SetGlobalTexture(CamTexId, scopeReticle);
-            command.DrawRenderer(lens, nativeMaterial);
-            command.SetGlobalTexture(CamTexId, camTex);
+            if (source != null)
+            {
+                command.SetGlobalVector(FtoS0Id, s0);
+                command.SetGlobalVector(FtoFrameId, frame);
+                command.SetGlobalVector(FtoParamsId, parameters);
+                command.SetGlobalVector(FtoModeId, new Vector4(own ? 1f : 0f, 0f, 0f, 0f));
+                command.SetGlobalTexture(FtoReticleBaseId, source);
+                command.DrawRenderer(lens, material, 0, FtoReticlePass);
+            }
+
+            if (nativeMaterial != null && nativeMaterial.passCount > 4) command.DrawRenderer(lens, nativeMaterial, 0, 4);
+
+            bool marksOnly = source == null && nativeMaterial != null && nativeMaterial.passCount == 5 && beforeFtoLens != null &&
+                beforeFtoLensFrame == Time.frameCount;
+            if (marksOnly)
+            {
+                scopeUnmarked = true;
+                unmarkedIsCopy = true;
+                command.SetGlobalTexture(UnmarkedId, beforeFtoLens);
+                if (notedBeforeFto.Add(lens))
+                    Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: its reticle is the lens's own marks; " +
+                        "lights under them (widened by 2 px) are read from the screen copied before FTO's lens draw");
+            }
+            else if (source == null && notedNoBeforeFto.Add(lens))
+                Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: marks only, but no screen copy before its lens draw " +
+                    $"(lens shader passes {(nativeMaterial != null ? nativeMaterial.passCount : 0)}, copy {(beforeFtoLens == null ? "none" : (Time.frameCount - beforeFtoLensFrame) + " frames old")}): " +
+                    "lights under the marks are not read without them");
+            RecordReticleMax(command, lens, target, marksOnly ? 2 : 1);
+            if (source == null) return true;
+            NoteFtoSource(lens, own ? "own" : "fto", (own ? "reticle light from our own reticle picture laid like FuckTheseOptics' picture (" + why + ")"
+                    : "reticle light from FuckTheseOptics' reticle target") +
+                $" ({(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value)) * 100f:0} %; source {source.width}x{source.height}, " +
+                $"picture {parameters.x:0} px at ({s0.z:0}, {s0.w:0}) of {frame.z:0}x{frame.w:0} internal px, fade {parameters.z:0.00})");
+            return true;
+        }
+
+        private static void NoteFtoSource(Renderer lens, string kind, string text)
+        {
+            if (notedFtoSource.Count > 40 || !notedFtoSource.Add(lens.GetInstanceID() + kind)) return;
+            Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: {text}");
+        }
+
+        private static void RecordReticleMax(CommandBuffer command, Renderer lens, RenderTexture target, int reach = 1)
+        {
             command.SetGlobalTexture(ReticleId, new RenderTargetIdentifier(ReticleId));
 
             command.GetTemporaryRT(ReticleMaxAId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
             command.GetTemporaryRT(ReticleMaxBId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
-            command.SetGlobalTexture(ReticleMaxSrcId, new RenderTargetIdentifier(ReticleId));
-            command.SetGlobalVector(ReticleMaxDirId, new Vector4(1f, 0f, 0f, 0f));
-            command.SetRenderTarget(new RenderTargetIdentifier(ReticleMaxAId));
-            command.ClearRenderTarget(false, true, Color.clear);
-            command.DrawRenderer(lens, material, 0, ReticleMaxPass);
-            command.SetGlobalTexture(ReticleMaxSrcId, new RenderTargetIdentifier(ReticleMaxAId));
-            command.SetGlobalVector(ReticleMaxDirId, new Vector4(0f, 1f, 0f, 0f));
-            command.SetRenderTarget(new RenderTargetIdentifier(ReticleMaxBId));
-            command.ClearRenderTarget(false, true, Color.clear);
-            command.DrawRenderer(lens, material, 0, ReticleMaxPass);
-            command.SetGlobalTexture(ReticleMaxId, new RenderTargetIdentifier(ReticleMaxBId));
-            if (notedScopeReticle.Add(lens))
-            {
-                SkinnedMeshRenderer mesh = LensHook.RetriceRenderer(retrice);
-                Material reticleMaterial = LensHook.RetriceMaterial(retrice);
-                Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': reticle light taken out of the effects " +
-                    $"({(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value)) * 100f:0} %; reticle " +
-                    $"'{(mesh != null && mesh.sharedMesh != null ? mesh.sharedMesh.name : "none")}', material '{(reticleMaterial != null ? reticleMaterial.name : "none")}' " +
-                    $"shader '{(reticleMaterial != null && reticleMaterial.shader != null ? reticleMaterial.shader.name : "none")}', scope picture {scopeReticle.width}x{scopeReticle.height})");
-            }
-            return true;
+            int source = ReticleId;
+            bool toA = true;
+            for (int way = 0; way < 2; way++)
+                for (int r = 0; r < Mathf.Max(1, reach); r++)
+                {
+                    int destination = toA ? ReticleMaxAId : ReticleMaxBId;
+                    command.SetGlobalTexture(ReticleMaxSrcId, new RenderTargetIdentifier(source));
+                    command.SetGlobalVector(ReticleMaxDirId, way == 0 ? new Vector4(1f, 0f, 0f, 0f) : new Vector4(0f, 1f, 0f, 0f));
+                    command.SetRenderTarget(new RenderTargetIdentifier(destination));
+                    command.ClearRenderTarget(false, true, Color.clear);
+                    command.DrawRenderer(lens, material, 0, ReticleMaxPass);
+                    source = destination;
+                    toA = !toA;
+                }
+            command.SetGlobalTexture(ReticleMaxId, new RenderTargetIdentifier(source));
+            reticleMaxFinal = source;
         }
+
+#pragma warning disable CS0414
+        private static int reticleMaxFinal;
+#pragma warning restore CS0414
 
         private static void RetricePreCull(Camera camera)
         {
@@ -266,7 +576,9 @@ namespace ScopeLensEffects
                 if (scopeReticleDisabled || retrice == null || Time.frameCount - scopeRecordFrame > 2 || Settings.ScopeReticleLight.Value >= 1f) return;
                 SkinnedMeshRenderer mesh = LensHook.RetriceRenderer(retrice);
                 Material reticleMaterial = LensHook.RetriceMaterial(retrice);
-                if (!LensHook.RetriceCanUpdate(retrice) || mesh == null || mesh.sharedMesh == null || reticleMaterial == null || !mesh.gameObject.activeInHierarchy) return;
+                bool own = LensHook.RetriceCanUpdate(retrice) && mesh != null && mesh.sharedMesh != null && reticleMaterial != null && mesh.gameObject.activeInHierarchy;
+
+                if (!own && ActiveGlassReticles() == 0) return;
                 Texture camTex = Shader.GetGlobalTexture(CamTexId);
                 int width = camTex != null ? camTex.width : camera.pixelWidth, height = camTex != null ? camTex.height : camera.pixelHeight;
                 if (width <= 0 || height <= 0) return;
@@ -286,8 +598,18 @@ namespace ScopeLensEffects
                 retriceBuffer.ClearRenderTarget(false, true, Color.clear);
                 retriceBuffer.SetViewProjectionMatrices(camera.worldToCameraMatrix, camera.projectionMatrix);
                 retriceBuffer.SetGlobalFloat(RetriceScaleId, LensHook.RetriceScale(retrice));
-                retriceBuffer.SetGlobalMatrix(RetriceProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
-                retriceBuffer.DrawRenderer(mesh, reticleMaterial, 0, 0);
+
+                if (!FtoCompat.LockedThisFrame)
+                    retriceBuffer.SetGlobalMatrix(RetriceProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
+                if (own) retriceBuffer.DrawRenderer(mesh, reticleMaterial, 0, 0);
+                for (int i = 0; i < glassReticles.Count; i++)
+                {
+                    Renderer glass = glassReticles[i];
+                    if (glass == null || !glass.gameObject.activeInHierarchy) continue;
+                    Material[] mats = glass.sharedMaterials;
+                    int sub = glassSubs[i];
+                    if (sub < mats.Length && mats[sub] != null) retriceBuffer.DrawRenderer(glass, mats[sub], sub, -1);
+                }
                 retriceBuffer.EndSample(ReticleSample);
                 scopeReticleFrame = Time.frameCount;
             }
@@ -462,8 +784,147 @@ namespace ScopeLensEffects
                 dustOffsetsByKey.Clear();
                 if (DustEachRaid)
                     Plugin.Log.LogInfo($"[ScopeLens] new raid / hideout visit ({world.GetType().Name}): every scope and red dot gets a new dust placement (raid number {dustRaid})");
+                PrepareEarly();
             }
             catch (Exception) { }
+        }
+
+        private static bool prepared;
+        private static int firstScopeFrame = -1;
+        private static bool PrepareOn
+        {
+            get
+            {
+                return true;
+            }
+        }
+
+        private static void PrepareEarly()
+        {
+            if (prepared || !PrepareOn || Disabled) return;
+            prepared = true;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            try
+            {
+                EnsureMaterial();
+                double shaderMs = clock.Elapsed.TotalMilliseconds;
+                LoadKnownScopes();
+                LoadKnownDots();
+                double filesMs = clock.Elapsed.TotalMilliseconds - shaderMs;
+                var warm = new ShaderVariantCollection();
+                warm.Add(new ShaderVariantCollection.ShaderVariant(material.shader, PassType.Normal));
+                warm.WarmUp();
+                Object.Destroy(warm);
+
+                RenderTexture tiny = RenderTexture.GetTemporary(8, 8, 24, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
+                var draw = new CommandBuffer { name = "Scope Lens Effects: warm-up" };
+                draw.SetRenderTarget(tiny);
+                draw.ClearRenderTarget(true, true, Color.clear);
+                for (int pass = 0; pass < material.passCount; pass++)
+                    draw.DrawMesh(StripQuad(), Matrix4x4.identity, material, 0, pass);
+                Graphics.ExecuteCommandBuffer(draw);
+                draw.Release();
+                RenderTexture.ReleaseTemporary(tiny);
+                double passesMs = clock.Elapsed.TotalMilliseconds - shaderMs - filesMs;
+
+                int methods = PrecompileCode();
+                double codeMs = clock.Elapsed.TotalMilliseconds - shaderMs - filesMs - passesMs;
+                FtoCompat.LookNow();
+                Plugin.Log.LogInfo($"[ScopeLens] prepared at raid / hideout start: shader {shaderMs:0} ms, saved files {filesMs:0} ms, " +
+                    $"shader passes made ready {passesMs:0} ms ({material.passCount} passes, each drawn once), code compiled {codeMs:0} ms " +
+                    $"({methods} methods), FuckTheseOptics looked up {clock.Elapsed.TotalMilliseconds - shaderMs - filesMs - passesMs - codeMs:0} ms");
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens] could not prepare at raid / hideout start ({error.GetType().Name}: {error.Message}); done at the first aim instead");
+            }
+        }
+
+        private static System.Text.StringBuilder stepText;
+
+        internal static void StartSteps()
+        {
+        }
+
+        private static void Step(string name)
+        {
+        }
+
+        internal static string TakeSteps()
+        {
+            string text = stepText != null ? stepText.ToString() : "";
+            stepText = null;
+            return text;
+        }
+
+        private static int PrecompileCode()
+        {
+            int count = 0;
+            const System.Reflection.BindingFlags all = System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic |
+                System.Reflection.BindingFlags.Static | System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.DeclaredOnly;
+            var types = new List<Type> { typeof(LensEffect), typeof(LensHook), typeof(FtoCompat), typeof(Settings) };
+            for (int t = 0; t < types.Count; t++)
+                foreach (Type nested in types[t].GetNestedTypes(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.NonPublic))
+                    if (!nested.ContainsGenericParameters) types.Add(nested);
+            foreach (Type type in types)
+                foreach (System.Reflection.MethodInfo method in type.GetMethods(all))
+                {
+                    if (method.IsAbstract || method.ContainsGenericParameters || method.GetMethodBody() == null) continue;
+
+                    try { method.MethodHandle.GetFunctionPointer(); count++; }
+                    catch (Exception) { }
+                }
+            return count;
+        }
+
+        private static bool targetsPrepared;
+        private static float nextTargetLook;
+
+        internal static void PrepareTargets()
+        {
+            if (!prepared || targetsPrepared || material == null || Disabled || Time.unscaledTime < nextTargetLook) return;
+            nextTargetLook = Time.unscaledTime + 1f;
+            try
+            {
+                Camera main = Camera.main;
+                SSAAPropagator ssaa = main != null ? main.GetComponent<SSAAPropagator>() : null;
+                RenderTexture[] targets = ssaa != null ? LensHook.HdrTargets(ssaa) : null;
+                RenderTexture target = targets != null && targets.Length > 0 ? targets[0] : null;
+                if (target == null || !target.IsCreated() || target.antiAliasing > 1) return;
+                targetsPrepared = true;
+                var clock = System.Diagnostics.Stopwatch.StartNew();
+                EnsureCopy(target);
+                if (bright != null && (brightRaw == null || brightRaw.width != bright.width || brightRaw.height != bright.height))
+                {
+                    if (brightRaw != null) { brightRaw.Release(); Object.Destroy(brightRaw); }
+                    brightRaw = new RenderTexture(bright.descriptor)
+                    {
+                        name = "Scope Lens Bright Raw",
+                        filterMode = FilterMode.Trilinear,
+                        wrapMode = TextureWrapMode.Clamp,
+                        hideFlags = HideFlags.HideAndDontSave,
+                    };
+                    brightRaw.Create();
+                }
+                EnsureVignette(target);
+                Plugin.Log.LogInfo($"[ScopeLens] screen textures made before the first aim: {target.width}x{target.height} {target.graphicsFormat}, " +
+                    $"{clock.Elapsed.TotalMilliseconds:0} ms");
+            }
+            catch (Exception error)
+            {
+                targetsPrepared = true;
+                Plugin.Log.LogWarning($"[ScopeLens] could not make the screen textures early ({error.GetType().Name}: {error.Message}); made at the first aim instead");
+            }
+        }
+
+        internal static void MarkFirstAim(bool effectsOn)
+        {
+            if (firstScopeFrame >= 0) return;
+            firstScopeFrame = Time.frameCount;
+        }
+
+        internal static void NoteFirstAimFrames()
+        {
         }
 
         private static bool DustEachRaid => true;
@@ -837,6 +1298,41 @@ namespace ScopeLensEffects
             return fitted ? Mathf.Min(FittedArcCap, lightEnd - FittedArcGap) : Mathf.Min(SafeRadius, lightEnd - ArcEdgeGap);
         }
 
+        private static readonly Dictionary<string, float> knownNudges = new Dictionary<string, float>();
+        private static readonly Dictionary<Renderer, float> scopeNudges = new Dictionary<Renderer, float>();
+        private const string ArcNudgeTag = "arc=";
+        private const float MaxArcNudge = 0.3f;
+
+        private static readonly Dictionary<string, Vector4> knownArcFits = new Dictionary<string, Vector4>();
+        private static readonly Dictionary<Renderer, Vector4> scopeArcFits = new Dictionary<Renderer, Vector4>();
+        private const string ArcFitTag = "arcfit=";
+        private const float MaxArcShift = 0.2f, MinArcStretch = 0.8f, MaxArcStretch = 1.25f;
+        private static readonly Vector4 NoArcFit = new Vector4(0f, 0f, 1f, 1f);
+        private static readonly int ArcFitId = Shader.PropertyToID("_ArcFit");
+
+        private static bool TryParseArcFit(string text, out Vector4 fit)
+        {
+            fit = NoArcFit;
+            string[] v = text.Split(',');
+            if (v.Length != 4) return false;
+            var f = new float[4];
+            for (int i = 0; i < 4; i++)
+                if (!float.TryParse(v[i], NumberStyles.Float, CultureInfo.InvariantCulture, out f[i])) return false;
+            if (Mathf.Abs(f[0]) > MaxArcShift || Mathf.Abs(f[1]) > MaxArcShift || f[2] < MinArcStretch || f[2] > MaxArcStretch ||
+                f[3] < MinArcStretch || f[3] > MaxArcStretch) return false;
+            fit = new Vector4(f[0], f[1], f[2], f[3]);
+            return true;
+        }
+
+        private static bool IsNoArcFit(Vector4 fit) => (fit - NoArcFit).sqrMagnitude < 1e-8f;
+
+        private static float ArcRimForLens(Renderer lens, float lightEnd)
+        {
+            float rim = ArcRimFor(lightEnd, IsFitted(lens));
+            if (lens != null && scopeNudges.TryGetValue(lens, out float nudge)) rim = Mathf.Min(rim + nudge, IsFitted(lens) ? FittedEdgeMax : 1.02f);
+            return Mathf.Max(rim, 0.1f);
+        }
+
         private static bool IsFitted(Renderer lens)
         {
             return lens != null && pictureFits.TryGetValue(lens, out Vector3 fit) && fit != NoFit;
@@ -861,6 +1357,24 @@ namespace ScopeLensEffects
         private static readonly Dictionary<string, Vector2> knownScopes = new Dictionary<string, Vector2>();
 
         private static readonly Dictionary<string, Vector3> knownFits = new Dictionary<string, Vector3>();
+
+        private static readonly Dictionary<string, Vector3> knownShapes = new Dictionary<string, Vector3>();
+        private static readonly Dictionary<Renderer, Vector3> scopeShapes = new Dictionary<Renderer, Vector3>();
+        private const string RimShapeTag = "rim=";
+
+        private static bool TryParseShape(string text, out Vector3 shape)
+        {
+            shape = Vector3.zero;
+            string[] v = text.Split(',');
+            if (v.Length != 3 ||
+                !float.TryParse(v[0], NumberStyles.Float, CultureInfo.InvariantCulture, out float a) ||
+                !float.TryParse(v[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float b) ||
+                !float.TryParse(v[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float c)) return false;
+            if (!(a > 0.3f && b > 0.3f && a < 3f && b < 3f && a * b - c * c > 0.1f)) return false;
+            shape = new Vector3(a, b, c);
+            return true;
+        }
+
         private static readonly Dictionary<Renderer, string> scopeKeys = new Dictionary<Renderer, string>();
         private static readonly SortedDictionary<string, string> savedLines = new SortedDictionary<string, string>(StringComparer.Ordinal);
         private const string ScopeFileName = "scopes.txt";
@@ -886,33 +1400,83 @@ namespace ScopeLensEffects
             {
                 string[] all = SavedLines(ScopeFileName, out string file);
                 if (all == null) return;
-                int loaded = 0, skipped = 0;
-                foreach (string line in all)
+                int loaded = 0, skipped = 0, renamed = 0, merged = 0;
+                foreach (string raw in all)
                 {
-                    if (line.Length == 0 || line[0] == '#') continue;
+                    if (raw.Length == 0 || raw[0] == '#') continue;
+                    string line = raw;
                     string[] f = line.Split('\t');
+
+                    string key = NormalizeKey(f[0]);
+                    if (key != f[0])
+                    {
+                        renamed++;
+                        line = key + line.Substring(f[0].Length);
+                        f[0] = key;
+                    }
+                    if (savedLines.TryGetValue(key, out string earlier))
+                    {
+                        merged++;
+                        if (!Later(f, earlier, 4)) continue;
+                    }
                     if (f.Length >= 3 &&
                         float.TryParse(f[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float edge) && edge >= EdgeFloor && edge <= FittedEdgeMax &&
                         int.TryParse(f[2], NumberStyles.Integer, CultureInfo.InvariantCulture, out int step) && step >= 0 && step < LensPulls.Length)
                     {
                         knownScopes[f[0]] = new Vector2(edge, step);
+                        knownFits.Remove(f[0]);
+                        knownShapes.Remove(f[0]);
 
                         if (f.Length >= 9 && f[8] == FitMethod &&
                             float.TryParse(f[5], NumberStyles.Float, CultureInfo.InvariantCulture, out float fx) &&
                             float.TryParse(f[6], NumberStyles.Float, CultureInfo.InvariantCulture, out float fy) &&
                             float.TryParse(f[7], NumberStyles.Float, CultureInfo.InvariantCulture, out float fr) && fr > 0.1f)
                             knownFits[f[0]] = new Vector3(fx, fy, fr);
+                        knownNudges.Remove(f[0]);
+                        knownArcFits.Remove(f[0]);
+                        foreach (string column in f)
+                        {
+                            if (column.StartsWith(ArcFitTag, StringComparison.Ordinal) && TryParseArcFit(column.Substring(ArcFitTag.Length), out Vector4 arcFit) &&
+                                !IsNoArcFit(arcFit))
+                                knownArcFits[f[0]] = arcFit;
+                            if (column.StartsWith(RimShapeTag, StringComparison.Ordinal) && TryParseShape(column.Substring(RimShapeTag.Length), out Vector3 shape))
+                                knownShapes[f[0]] = shape;
+                            if (column.StartsWith(ArcNudgeTag, StringComparison.Ordinal) &&
+                                float.TryParse(column.Substring(ArcNudgeTag.Length), NumberStyles.Float, CultureInfo.InvariantCulture, out float nudge) &&
+                                Mathf.Abs(nudge) <= MaxArcNudge && Mathf.Abs(nudge) > 1e-4f)
+                                knownNudges[f[0]] = nudge;
+                        }
                         savedLines[f[0]] = line;
                         loaded++;
                     }
                     else skipped++;
                 }
-                Plugin.Log.LogInfo($"[ScopeLens] {loaded} saved scope entries read from {file}" + (skipped > 0 ? $" ({skipped} unreadable lines skipped)" : ""));
+                Plugin.Log.LogInfo($"[ScopeLens] {loaded} saved scope entries read from {file}" + (skipped > 0 ? $" ({skipped} unreadable lines skipped)" : "") +
+                    (renamed > 0 ? $"; {renamed} keys now stop at the sight (no weapon slot / gun part)" + (merged > 0 ? $", {merged} met another and the later entry was kept" : "") : ""));
             }
             catch (Exception error)
             {
                 Plugin.Log.LogWarning($"[ScopeLens] saved scope data could not be read ({error.Message}); scopes get no effect");
             }
+        }
+
+        private static string NormalizeKey(string key)
+        {
+            int bar = key.LastIndexOf('|');
+            string path = bar >= 0 ? key.Substring(0, bar) : key, mesh = bar >= 0 ? key.Substring(bar) : "";
+            string[] parts = path.Split('/');
+            for (int i = 1; i < parts.Length; i++)
+                if (parts[i].StartsWith("mod_", StringComparison.OrdinalIgnoreCase))
+                    return string.Join("/", parts, 0, i) + mesh;
+            return key;
+        }
+
+        private static bool Later(string[] candidate, string existingLine, int dateColumn)
+        {
+            if (existingLine == null) return true;
+            string[] e = existingLine.Split('\t');
+            string a = candidate.Length > dateColumn ? candidate[dateColumn] : "", b = e.Length > dateColumn ? e[dateColumn] : "";
+            return string.CompareOrdinal(a, b) >= 0;
         }
 
         private static string ScopeKey(Renderer lens)
@@ -922,6 +1486,7 @@ namespace ScopeLensEffects
             Transform t = lens.transform;
             for (int i = 0; i < 4 && t != null; i++, t = t.parent)
             {
+                if (names.Count > 0 && t.name.StartsWith("mod_", StringComparison.OrdinalIgnoreCase)) break;
                 names.Add(t.name.Replace("(Clone)", ""));
                 if (t.name.StartsWith("scope_", StringComparison.OrdinalIgnoreCase)) break;
             }
@@ -940,6 +1505,9 @@ namespace ScopeLensEffects
             bool hasFit = knownFits.TryGetValue(key, out Vector3 fit);
             if (lensAspect > NonRoundAspect && !hasFit) return;
             if (hasFit) pictureFits[lens] = fit;
+            if (knownShapes.TryGetValue(key, out Vector3 knownShape)) scopeShapes[lens] = knownShape;
+            if (knownNudges.TryGetValue(key, out float knownNudge)) scopeNudges[lens] = knownNudge;
+            if (knownArcFits.TryGetValue(key, out Vector4 knownArcFit)) scopeArcFits[lens] = knownArcFit;
             int step = Mathf.Clamp((int)known.y, 0, LensPulls.Length - 1);
             scopeShown[lens] = known.x;
             lensPullStep[lens] = step;
@@ -979,6 +1547,9 @@ namespace ScopeLensEffects
         private static void SetLookUniforms(Renderer lens, Vector2 shift, bool dot)
         {
             material.SetTexture(CopyId, copy);
+            material.SetVector(FtoClipId, Vector4.zero);
+
+            material.SetVector(DotLeakId, new Vector4(dot && Settings.RedDotLightLeak != null ? Mathf.Clamp(Settings.RedDotLightLeak.Value, 0f, 0.3f) : 0f, 0f, 0f, 0f));
             material.SetVector(CenterId, center);
             material.SetVector(AxisUId, axisU);
             material.SetVector(AxisVId, axisV);
@@ -1000,7 +1571,10 @@ namespace ScopeLensEffects
             material.SetVector(EdgeId, new Vector4(Settings.LightEdgeBrightness.Value, Settings.LightEdgeBlur.Value,
                 vigReady && vigK > 1e-4f ? 1f : 0f, Settings.GhostsHiddenInShadow.Value));
             float shown = scopeShown.TryGetValue(lens, out float savedShown) ? savedShown : 1f;
-            material.SetVector(ArcRimId, new Vector4(ArcRimFor(shown, IsFitted(lens)), shown, 0f, 0f));
+            material.SetVector(ArcRimId, new Vector4(ArcRimForLens(lens, shown), shown, 0f, 0f));
+            material.SetVector(ArcFitId, scopeArcFits.TryGetValue(lens, out Vector4 arcFit) ? arcFit : NoArcFit);
+
+            material.SetVector(ArcShapeId, scopeShapes.TryGetValue(lens, out Vector3 rimShape) ? new Vector4(rimShape.x, rimShape.y, rimShape.z, 1f) : new Vector4(1f, 1f, 0f, 0f));
             material.SetFloat(LensPullId, LensPullFor(lens));
             material.SetVector(DebugId, Vector4.zero);
             material.SetVector(VigId, new Vector4(vigK > 1e-4f ? 1f / vigK : 0f, vigReady && vigK > 1e-4f ? Settings.EdgeFollowsShadow.Value : 0f, Settings.ShadowPull.Value, vigBaseValid ? 1f : 0f));
@@ -1026,6 +1600,8 @@ namespace ScopeLensEffects
                 material.SetVector(EdgeId, new Vector4(Settings.LightEdgeBrightness.Value, Settings.LightEdgeBlur.Value, 0f, Settings.GhostsHiddenInShadow.Value));
                 material.SetVector(VigId, Vector4.zero);
                 material.SetVector(ArcRimId, new Vector4(ArcRimFor(1f), 1f, 0f, 0f));
+                material.SetVector(ArcShapeId, new Vector4(1f, 1f, 0f, 0f));
+                material.SetVector(ArcFitId, NoArcFit);
                 material.SetFloat(LensPullId, LensPulls[0]);
             }
             else
@@ -1180,6 +1756,15 @@ namespace ScopeLensEffects
             if (UnmarkedRedDotDisabled) return;
             UnmarkedRedDotDisabled = true;
             Plugin.Log.LogError("[ScopeLens] effects on red dots the game does not mark turned off for this session after an error: " + error);
+        }
+
+        private static bool besideDisabled;
+
+        internal static void FailBeside(Exception error)
+        {
+            if (besideDisabled) return;
+            besideDisabled = true;
+            Plugin.Log.LogError("[ScopeLens] effects on a 1x sight in magnifier mode turned off for this session after an error: " + error);
         }
 
         private static readonly int NonJitteredProjId = Shader.PropertyToID("NonJitteredProj");
@@ -1457,11 +2042,25 @@ namespace ScopeLensEffects
             {
                 string[] all = SavedLines(RedDotFileName, out string file);
                 if (all == null) return;
-                int loaded = 0, skipped = 0;
-                foreach (string line in all)
+                int loaded = 0, skipped = 0, renamed = 0, merged = 0;
+                foreach (string raw in all)
                 {
-                    if (line.Length == 0 || line[0] == '#') continue;
+                    if (raw.Length == 0 || raw[0] == '#') continue;
+                    string line = raw;
                     string[] f = line.Split('\t');
+
+                    string key = NormalizeKey(f[0]);
+                    if (key != f[0])
+                    {
+                        renamed++;
+                        line = key + line.Substring(f[0].Length);
+                        f[0] = key;
+                    }
+                    if (savedDotLines.TryGetValue(key, out string earlier))
+                    {
+                        merged++;
+                        if (!Later(f, earlier, 2)) continue;
+                    }
                     float[] frame = f.Length >= 5 ? ParseStrip(f[3]) : null, seen = f.Length >= 5 ? ParseStrip(f[4]) : null;
                     if (frame == null || seen == null) { skipped++; continue; }
 
@@ -1476,9 +2075,11 @@ namespace ScopeLensEffects
                     }
                     knownDots[f[0]] = data;
                     savedDotLines[f[0]] = line;
+                    if (TryParseDotSize(f, out float size)) knownDotSizes[f[0]] = size; else knownDotSizes.Remove(f[0]);
                     loaded++;
                 }
-                Plugin.Log.LogInfo($"[ScopeLens][red dot] {loaded} saved red dot frames read from {file}" + (skipped > 0 ? $" ({skipped} unreadable lines skipped)" : ""));
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] {loaded} saved red dot frames read from {file}" + (skipped > 0 ? $" ({skipped} unreadable lines skipped)" : "") +
+                    (renamed > 0 ? $"; {renamed} keys now stop at the sight (no weapon slot / gun part)" + (merged > 0 ? $", {merged} met another and the later entry was kept" : "") : ""));
             }
             catch (Exception error)
             {
@@ -1507,6 +2108,25 @@ namespace ScopeLensEffects
         {
             foreach (Texture2D texture in textures)
                 if (texture != null) Object.Destroy(texture);
+        }
+
+        private static readonly Dictionary<string, float> knownDotSizes = new Dictionary<string, float>();
+        private const string DotSizeTag = "size=";
+        private const float MinDotSize = 0.8f, MaxDotSize = 1.1f;
+
+        private static float DotSizeFor(Renderer lens) => lens != null && knownDotSizes.TryGetValue(ScopeKey(lens), out float s) ? s : 1f;
+
+        private static bool TryParseDotSize(string[] f, out float size)
+        {
+            size = 1f;
+            for (int i = 5; i < f.Length; i++)
+                if (f[i].StartsWith(DotSizeTag, StringComparison.Ordinal) &&
+                    float.TryParse(f[i].Substring(DotSizeTag.Length), NumberStyles.Float, CultureInfo.InvariantCulture, out float v) && v >= MinDotSize && v <= MaxDotSize)
+                {
+                    size = v;
+                    return true;
+                }
+            return false;
         }
 
         private const float NearCircleTolerance = 0.025f;
@@ -1578,6 +2198,47 @@ namespace ScopeLensEffects
             return cap;
         }
 
+        private const float FarCoverRadii = 2f, UnderFarCircleFit = 0.03f, UnderFarShort = 0.02f;
+
+        private static float[] RoundUnderFar(float[] frame, float[] frontHeight, float[] behindEdge, out string note)
+        {
+            note = null;
+            if (frame == null || frontHeight == null || frame.Length != ShapeBins || frontHeight.Length != ShapeBins) return frame;
+            var near = new List<Vector2>(ShapeBins);
+            int far = 0;
+            for (int k = 0; k < ShapeBins; k++)
+            {
+                if (frontHeight[k] < -FarCoverRadii) { far++; continue; }
+                float ang = k * 2f * Mathf.PI / ShapeBins;
+                near.Add(new Vector2(Mathf.Cos(ang), Mathf.Sin(ang)) * frame[k]);
+            }
+            if (far == 0 || near.Count < ShapeBins / 2) return frame;
+            Vector3 circle = CircleThrough(near);
+            var c = new Vector2(circle.x, circle.y);
+            if (circle == NoFit || circle.z < 0.2f || c.magnitude > 0.5f * circle.z) return frame;
+            if (near.Max(p => Mathf.Abs((p - c).magnitude - circle.z)) > UnderFarCircleFit * circle.z) return frame;
+            float[] round = null;
+            int changed = 0;
+            float worst = 0f;
+            for (int k = 0; k < ShapeBins; k++)
+            {
+                if (frontHeight[k] >= -FarCoverRadii) continue;
+                float ang = k * 2f * Mathf.PI / ShapeBins;
+                var dir = new Vector2(Mathf.Cos(ang), Mathf.Sin(ang));
+                float along = Vector2.Dot(dir, c);
+                float r = along + Mathf.Sqrt(Mathf.Max(along * along - c.sqrMagnitude + circle.z * circle.z, 0f));
+                if (behindEdge != null && behindEdge.Length == ShapeBins && behindEdge[k] > 0f) r = Mathf.Min(r, behindEdge[k]);
+                if (frame[k] >= r * (1f - UnderFarShort)) continue;
+                round = round ?? (float[])frame.Clone();
+                worst = Mathf.Max(worst, r - frame[k]);
+                round[k] = r;
+                changed++;
+            }
+            if (round == null) return frame;
+            note = $"{changed} of {ShapeBins} directions continue the round window under it (circle radius {circle.z:0.000}, up to {worst:0.000} further out)";
+            return round;
+        }
+
         private static bool SavedFrameFor(Renderer lens, out Texture2D[] saved, out Vector3? eye)
         {
             if (savedFrames.TryGetValue(lens, out saved) && saved[0] != null && saved[1] != null)
@@ -1595,7 +2256,9 @@ namespace ScopeLensEffects
             if (savedFrames.TryGetValue(lens, out Texture2D[] broken)) DestroySaved(broken);
             bool openings = data.Length >= 7;
             if (openings) eye = new Vector3(data[6][0], data[6][1], data[6][2]);
-            float[] frame = NearCircle(data[0], out string frameRound), seenEdge = NearCircle(data[1], out _);
+            string underFar = null;
+            float[] aimed = openings ? RoundUnderFar(data[0], data[3], data[4], out underFar) : data[0];
+            float[] frame = NearCircle(aimed, out string frameRound), seenEdge = NearCircle(data[1], out _);
             if (frameRound != null)
                 Plugin.Log.LogInfo($"[ScopeLens][red dot] '{lens.name}' on '{ScopeName(lens)}': saved window is a round tube, a little uneven ({frameRound}): drawn as that circle");
             saved = new[]
@@ -1762,12 +2425,195 @@ namespace ScopeLensEffects
         {
             Camera camera = LensHook.Camera(ssaa);
             Renderer glass = FindCurrentGlass();
-            if (glass == null || camera == null) return;
+            if (camera == null) return;
+            if (glass == null) { RecordBesideScope(ssaa, command); return; }
 
             command.SetGlobalMatrix(NonJitteredProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
             reticleGlass = glass;
             reticleMaterial = null;
             RecordDot(WindowGlassFor(glass, camera), camera, LensHook.HdrTargets(ssaa), command, true);
+        }
+
+        private static Material besideMaterial;
+#pragma warning disable CS0414
+        private static bool drawingBeside;
+#pragma warning restore CS0414
+        private static ScopePrefabCache besideCache;
+        private static int besideMode = -1;
+        private static Renderer besideGlass;
+        private static readonly List<Renderer> besideLenses = new List<Renderer>();
+        private static readonly List<Renderer> extraBody = new List<Renderer>();
+        private static readonly Dictionary<Renderer, Renderer> standIns = new Dictionary<Renderer, Renderer>();
+
+        private static readonly Dictionary<Renderer, int> standInWay = new Dictionary<Renderer, int>();
+
+        private const float BesideMinDistance = 0.015f;
+
+        internal static void RecordBesideScope(SSAAPropagator ssaa, CommandBuffer command)
+        {
+            try { RecordDotBesideScope(ssaa, command); }
+            catch (Exception error) { FailBeside(error); }
+        }
+
+        private static void RecordDotBesideScope(SSAAPropagator ssaa, CommandBuffer command)
+        {
+            if (besideDisabled || Settings.RedDotBesideScope == null || !Settings.RedDotBesideScope.Value) return;
+            Camera camera = LensHook.Camera(ssaa);
+            if (camera == null || command == null || !Singleton<GameWorld>.Instantiated) return;
+            Player player = Singleton<GameWorld>.Instance?.MainPlayer;
+            var animation = player != null ? player.ProceduralWeaponAnimation : null;
+            if (animation == null || animation.IsAiming) return;
+            ScopePrefabCache cache = CurrentScopeCache();
+            if (cache == null) return;
+            int mode = cache.CurrentModeId;
+            if (mode < 0 || mode >= cache.ModesCount) return;
+            ScopePrefabCache.ScopeModeInfo info = cache.GetScopeModeInfo(mode);
+            if (info == null || info.OpticSight == null) return;
+            if (cache != besideCache || mode != besideMode)
+            {
+                besideCache = cache;
+                besideMode = mode;
+                besideGlass = FindBesideGlass(cache, mode, info);
+            }
+            Renderer glass = besideGlass;
+            if (glass == null) return;
+            bool shown = glass.enabled && glass.gameObject.activeInHierarchy;
+            Renderer drawn = shown ? glass : StandIn(glass, cache);
+            if (drawn == null) return;
+
+            EnsureMaterial();
+            if (besideMaterial == null) besideMaterial = new Material(material) { name = "Scope Lens Effects (1x beside scope)", hideFlags = HideFlags.HideAndDontSave };
+            Material keep = material;
+            material = besideMaterial;
+            drawingBeside = true;
+            extraBody.Clear();
+            extraBody.AddRange(besideLenses);
+            try
+            {
+                command.SetGlobalMatrix(NonJitteredProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
+
+                reticleGlass = shown ? glass : null;
+                reticleMaterial = null;
+                RecordDot(drawn, camera, LensHook.HdrTargets(ssaa), command, true);
+            }
+            finally
+            {
+                material = keep;
+                drawingBeside = false;
+                extraBody.Clear();
+            }
+        }
+
+        private static Renderer FindBesideGlass(ScopePrefabCache cache, int mode, ScopePrefabCache.ScopeModeInfo info)
+        {
+            besideLenses.Clear();
+            if (info.ModeGameObject != null)
+                foreach (Renderer r in info.ModeGameObject.GetComponentsInChildren<Renderer>(true))
+                {
+                    string n = r.name.ToLowerInvariant();
+                    if ((n.Contains("lens") || n.Contains("linza") || n.Contains("glass")) &&
+                        !n.Contains("housing") && !n.Contains("cover") && !n.Contains("cap")) besideLenses.Add(r);
+                }
+            Renderer found = null;
+            int foundMode = -1;
+            for (int m = 0; m < cache.ModesCount && found == null; m++)
+            {
+                if (m == mode) continue;
+                ScopePrefabCache.ScopeModeInfo other = cache.GetScopeModeInfo(m);
+                if (other == null || other.OpticSight != null) continue;
+                if (other.CollimatorSight != null)
+                    found = other.CollimatorSight.CollimatorMeshRenderer != null
+                        ? other.CollimatorSight.CollimatorMeshRenderer
+                        : other.CollimatorSight.GetComponent<Renderer>();
+                else if (other.ModeGameObject != null)
+                    foreach (Renderer r in other.ModeGameObject.GetComponentsInChildren<Renderer>(true))
+                    {
+                        Material shared = r.sharedMaterial;
+                        if (shared != null && shared.shader != null && shared.shader.name.IndexOf("Collimator", StringComparison.OrdinalIgnoreCase) >= 0) { found = r; break; }
+                    }
+                if (found != null) foundMode = m;
+            }
+            if (found == null)
+            {
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{cache.name}' mode {mode} (scope): no red dot / reflex glass in its other modes, nothing beside it gets effects");
+                return null;
+            }
+            Vector3 at = MeshCentre(found);
+            float nearest = float.MaxValue;
+            foreach (Renderer lens in besideLenses) nearest = Mathf.Min(nearest, Vector3.Distance(at, MeshCentre(lens)));
+            bool beside = nearest >= BesideMinDistance;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] '{cache.name}' mode {mode} (scope): mode {foundMode} has red dot glass '{found.name}' " +
+                $"({(found.gameObject.activeInHierarchy ? "shown" : "switched off with its mode")}), " +
+                $"{(nearest < float.MaxValue ? (nearest * 1000f).ToString("0.0") + " mm from this mode's nearest lens" : "this mode has no lens")}" +
+                $" ({besideLenses.Count} lenses: {string.Join(", ", besideLenses.Select(l => l.name).ToArray())}): " +
+                (beside ? "it gets the red dot effects while not aiming (9. Red Dot / Reflex / 1x Sight Effect In Magnifier Mode)" : "too close, the same optic: left alone"));
+            return beside ? found : null;
+        }
+
+        private static Vector3 MeshCentre(Renderer r)
+        {
+            MeshFilter filter = r.GetComponent<MeshFilter>();
+            Vector3 local = filter != null && filter.sharedMesh != null ? filter.sharedMesh.bounds.center : Vector3.zero;
+            return r.transform.TransformPoint(local);
+        }
+
+        private static Renderer StandIn(Renderer glass, ScopePrefabCache cache)
+        {
+            if (standIns.TryGetValue(glass, out Renderer standIn) && standIn != null)
+            {
+                int way = standInWay.TryGetValue(standIn, out int w) ? w : 0;
+                if (way >= 2) return null;
+
+                if (shapes.TryGetValue(standIn, out float[] whole) && whole == null && shapePending != standIn)
+                {
+                    way++;
+                    standInWay[standIn] = way;
+                    if (way == 1)
+                    {
+                        standIn.forceRenderingOff = false;
+                        standIn.enabled = false;
+                        shapes.Remove(standIn);
+                        Plugin.Log.LogWarning($"[ScopeLens][red dot] stand-in for '{glass.name}' drew nothing while hidden from the cameras; trying it with its renderer switched off");
+                    }
+                    else
+                    {
+                        Plugin.Log.LogWarning($"[ScopeLens][red dot] stand-in for '{glass.name}' drew nothing either way: no effect on it in this mode");
+                        return null;
+                    }
+                }
+                FollowGlass(standIn, glass);
+                return standIn;
+            }
+            MeshFilter source = glass.GetComponent<MeshFilter>();
+            if (source == null || source.sharedMesh == null)
+            {
+                standIns[glass] = null;
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{glass.name}' has no plain mesh: no stand-in, no effect on it in this mode");
+                return null;
+            }
+            var go = new GameObject(glass.name) { layer = glass.gameObject.layer };
+            go.transform.SetParent(cache.transform, false);
+            go.AddComponent<MeshFilter>().sharedMesh = source.sharedMesh;
+            MeshRenderer renderer = go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = null;
+            renderer.shadowCastingMode = ShadowCastingMode.Off;
+            renderer.receiveShadows = false;
+            renderer.forceRenderingOff = true;
+            standIns[glass] = renderer;
+            standInWay[renderer] = 0;
+
+            scopeKeys[renderer] = ScopeKey(glass);
+            FollowGlass(renderer, glass);
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] stand-in made for '{glass.name}' (switched off with its sight mode) under '{cache.name}', key '{scopeKeys[renderer]}'");
+            return renderer;
+        }
+
+        private static void FollowGlass(Renderer standIn, Renderer glass)
+        {
+            Transform t = standIn.transform, g = glass.transform;
+            t.SetPositionAndRotation(g.position, g.rotation);
+            Vector3 s = g.lossyScale, p = t.parent != null ? t.parent.lossyScale : Vector3.one;
+            t.localScale = new Vector3(Mathf.Abs(p.x) > 1e-6f ? s.x / p.x : s.x, Mathf.Abs(p.y) > 1e-6f ? s.y / p.y : s.y, Mathf.Abs(p.z) > 1e-6f ? s.z / p.z : s.z);
         }
 
         private static void RecordDot(Renderer lens, Camera camera, RenderTexture[] targets, CommandBuffer command, bool fallback)
@@ -1813,7 +2659,7 @@ namespace ScopeLensEffects
             if (Settings.RedDotLiveFrame.Value && shapes.TryGetValue(lens, out float[] whole) && whole != null)
                 live = RecordLiveFrame(command, lens, camera, body, whole, out liveRound);
 
-            material.SetVector(ShapeInfoId, new Vector4(shape != null ? 1f : 0f, live ? 1f : 0f, live && liveRound ? 1f : 0f, 0f));
+            material.SetVector(ShapeInfoId, new Vector4(shape != null ? 1f : 0f, live ? 1f : 0f, live && liveRound ? 1f : 0f, DotSizeFor(lens)));
 
             if (!live)
             {
@@ -1881,6 +2727,14 @@ namespace ScopeLensEffects
                 Renderer part = piece.Part;
                 if (part == null || !part.enabled || !part.gameObject.activeInHierarchy) continue;
                 foreach (int s in piece.SubMeshes) command.DrawRenderer(part, material, s, pass);
+            }
+
+            foreach (Renderer part in extraBody)
+            {
+                if (part == null || !part.enabled || !part.gameObject.activeInHierarchy) continue;
+                MeshFilter filter = part.GetComponent<MeshFilter>();
+                int subMeshes = filter != null && filter.sharedMesh != null ? filter.sharedMesh.subMeshCount : part.sharedMaterials.Length;
+                for (int s = 0; s < subMeshes; s++) command.DrawRenderer(part, material, s, pass);
             }
         }
 
@@ -2231,6 +3085,12 @@ namespace ScopeLensEffects
             snapNoSmear = snapNoWarp = null;
             if (material != null) Object.Destroy(material);
             material = null;
+            if (besideMaterial != null) Object.Destroy(besideMaterial);
+            besideMaterial = null;
+            if (beforeFtoLens != null) { beforeFtoLens.Release(); Object.Destroy(beforeFtoLens); beforeFtoLens = null; }
+            if (ftoClearCamera != null && ftoClearBuffer != null) ftoClearCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, ftoClearBuffer);
+            ftoClearCamera = null;
+            if (ftoClearHooked) { Camera.onPreRender -= FtoClearPreRender; ftoClearHooked = false; }
             if (bundle != null) bundle.Unload(true);
             bundle = null;
         }

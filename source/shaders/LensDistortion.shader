@@ -79,6 +79,34 @@ Shader "ScopeLensEffects/LensDistortion"
         float4 _ArcRim;
         float ArcRim() { return _ArcRim.x > 0.05 ? _ArcRim.x : _Look.w; }
 
+        float4 _ArcShape;
+
+        float4 _ArcFit;
+        void ArcRing(float2 p, float gr, float2 gdir, float2x2 toPixel, out float gra, out float2 adir)
+        {
+            gra = gr;
+            adir = gdir;
+            if (all(abs(_ArcFit - float4(0, 0, 1, 1)) < 1e-4)) return;
+            float lp = sqrt(abs(toPixel[0][0] * toPixel[1][1] - toPixel[0][1] * toPixel[1][0]));
+            if (lp < 1e-6) return;
+            float2 sp = mul(toPixel, p) / lp;
+            float2 qa = (sp - _ArcFit.xy) / max(_ArcFit.zw, 0.2);
+            gra = length(qa);
+            float2 back = qa * lp;
+            float a = toPixel[0][0], b = toPixel[0][1], c = toPixel[1][0], d = toPixel[1][1];
+            float dt = a * d - b * c;
+            float2 lv = float2(d * back.x - b * back.y, -c * back.x + a * back.y) / (abs(dt) > 1e-12 ? dt : 1e-12);
+            float l = length(lv);
+            adir = l > 1e-6 ? lv / l : gdir;
+        }
+        float ArcRimAt(float2 d)
+        {
+            float r = ArcRim();
+            if (_ArcShape.w < 0.5) return r;
+            float q = _ArcShape.x * d.x * d.x + _ArcShape.y * d.y * d.y + 2.0 * _ArcShape.z * d.x * d.y;
+            return r * rsqrt(clamp(q, 0.4, 2.5));
+        }
+
         float GameShadowSeen(float2 pixel)
         {
             float2 v = tex2Dlod(_ScopeLensVig, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rg;
@@ -87,22 +115,35 @@ Shader "ScopeLensEffects/LensDistortion"
 
         float _ShapeR[128];
         float4 _ShapeInfo;
+        float4 _DotLeak;
         sampler2D _ScopeLensReticle;
         float4 _ReticleInfo;
         sampler2D _ScopeLensReticleMax;
 
+        sampler2D _ScopeLensUnmarked;
+
+        float4 _FtoClip;
+
+        float FtoInside(float2 p, float2x2 toPixel)
+        {
+            if (_FtoClip.x < 0.5) return 1.0;
+            return saturate((_FtoClip.y - length(mul(toPixel, p))) / 1.5);
+        }
+
         sampler2D _ScopeLensShapeLive;
+
+        float FrameSize() { return _ShapeInfo.w > 0.01 ? _ShapeInfo.w : 1.0; }
         float ShapeRadius(float2 p)
         {
             if (_ShapeInfo.x < 0.5) return 1.0;
             float a = atan2(p.y, p.x) * 0.15915494;
             float t = frac(a + 1.0) * 128.0;
             if (_ShapeInfo.y > 0.5)
-                return max(tex2Dlod(_ScopeLensShapeLive, float4((t + 0.5) / 128.0, 0.5, 0, 0)).r, 1e-3);
+                return max(tex2Dlod(_ScopeLensShapeLive, float4((t + 0.5) / 128.0, 0.5, 0, 0)).r * FrameSize(), 1e-3);
             float i0 = floor(t);
             int k0 = (int)i0 & 127;
             int k1 = (k0 + 1) & 127;
-            return max(lerp(_ShapeR[k0], _ShapeR[k1], t - i0), 1e-3);
+            return max(lerp(_ShapeR[k0], _ShapeR[k1], t - i0) * FrameSize(), 1e-3);
         }
 
         float _WholeR[128];
@@ -176,13 +217,17 @@ Shader "ScopeLensEffects/LensDistortion"
         float4 Fetch(float2 pixel, float2 here, float2 there, float2x2 toPixel)
         {
             float2 px = LensToPixel(pixel, here, there, toPixel);
-            return tex2Dlod(_ScopeLensCopy, float4(px * _ScopeLensCopy_TexelSize.xy, 0, 0));
+            float4 v = tex2Dlod(_ScopeLensCopy, float4(px * _ScopeLensCopy_TexelSize.xy, 0, 0));
+            if (_FtoClip.x > 1.5) v.rgb *= FtoInside(ToP(there), toPixel);
+            return v;
         }
 
         float4 FetchLod(float2 pixel, float2 here, float2 there, float2x2 toPixel, float lod)
         {
             float2 px = LensToPixel(pixel, here, there, toPixel);
-            return tex2Dlod(_ScopeLensCopy, float4(px * _ScopeLensCopy_TexelSize.xy, 0, lod));
+            float4 v = tex2Dlod(_ScopeLensCopy, float4(px * _ScopeLensCopy_TexelSize.xy, 0, lod));
+            if (_FtoClip.x > 1.5) v.rgb *= FtoInside(ToP(there), toPixel);
+            return v;
         }
 
         float3 LitFrom(sampler2D lights, float2 pixel, float2 here, float2 there, float2x2 toPixel, float lod)
@@ -278,7 +323,7 @@ Shader "ScopeLensEffects/LensDistortion"
         float3 RimArc(float2 pixel, float2 p, float2x2 toPixel, float2 dir, float halfAngle, float reach,
             float lensPixels, bool ghostSide)
         {
-            float rim = max(ArcRim(), 0.1);
+            float rim = max(ArcRimAt(dir), 0.1);
             float span = rim / 0.97;
             float spacing = halfAngle / 4.0;
             float floorGap = max(_ArcSigma, 0.02) / 4.4;
@@ -306,10 +351,9 @@ Shader "ScopeLensEffects/LensDistortion"
             return sum * ArcGain;
         }
 
-        float StickMask(float cover, float gr, float width, float reach, float blur, float gain)
+        float StickMask(float cover, float gr, float width, float reach, float blur, float gain, float rim)
         {
             float Lf = saturate((pow(saturate(cover), 0.25) - 0.2) / 0.8);
-            float rim = ArcRim();
             float d = max(rim - 0.5 * width - gr, 0.0);
             float Af = exp(-3.0 * d / max(reach, 1e-3));
             float F = Lf + Af + gain * Lf * Af;
@@ -488,7 +532,14 @@ Shader "ScopeLensEffects/LensDistortion"
             float average = Average(pixel, p, toPixel, coarse);
             float3 c = max(tex2Dlod(_ScopeLensCopy, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rgb, 0.0);
 
-            if (_ReticleInfo.y > 0.5)
+            if (_ReticleInfo.w > 0.5)
+            {
+                float2 uv = pixel * _ScopeLensCopy_TexelSize.xy;
+                float marks = dot(tex2Dlod(_ScopeLensReticleMax, float4(uv, 0, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
+                float3 unmarked = max(tex2Dlod(_ScopeLensUnmarked, float4(uv, 0, 0)).rgb, 0.0);
+                c = lerp(c, unmarked, saturate(marks / 0.02) * saturate(_ReticleInfo.x));
+            }
+            else if (_ReticleInfo.y > 0.5)
             {
                 float2 uv = pixel * _ScopeLensCopy_TexelSize.xy;
                 float2 t1 = _ScopeLensCopy_TexelSize.xy;
@@ -514,8 +565,10 @@ Shader "ScopeLensEffects/LensDistortion"
             }
             float t = max(max(_Ghost.w * average, _Glare.y), 1e-3);
 
-            float inside = _ShapeInfo.x > 0.5 ? 1.0 - smoothstep(0.98, 1.02, length(p)) : 1.0;
+            float inside = _ShapeInfo.x > 0.5 ? 1.0 - smoothstep(0.98, 1.0 + max(_DotLeak.x, 0.02), length(p)) : 1.0;
             float3 lights = c * saturate((dot(c, float3(0.2126, 0.7152, 0.0722)) - t) / t) * inside;
+
+            lights *= FtoInside(i.lens, toPixel);
 
             if (_Steady.x > 0.5) lights *= SteadyGain(i.pos.xy);
             return lights;
@@ -694,12 +747,15 @@ Shader "ScopeLensEffects/LensDistortion"
                     glare += excess * _Glare.x * 2.0 * (0.35 + 0.65 * near) * (0.55 + 0.45 * Smudge(p * 2.7 + 3.1));
                 }
 
+                float gra;
+                float2 adir;
+                ArcRing(p, gr, gdir, toPixel, gra, adir);
                 if (lightOn > 0.0)
                 {
                     float w1 = max(_Arc2.x, 1e-3), w2 = max(_Arc2.z, 1e-3);
-                    float arcRim = ArcRim();
-                    float b1 = (gr - (arcRim - 0.5 * w1)) / w1;
-                    float b2 = (gr - (arcRim - 0.5 * w2)) / w2;
+                    float arcRim = ArcRimAt(adir);
+                    float b1 = (gra - (arcRim - 0.5 * w1)) / w1;
+                    float b2 = (gra - (arcRim - 0.5 * w2)) / w2;
                     float m1 = abs(b1) < 3.0 ? exp(-b1 * b1) : 0.0;
                     float m2 = abs(b2) < 3.0 ? exp(-b2 * b2) : 0.0;
                     bool arc1 = _Arc.x > 0.0;
@@ -710,15 +766,15 @@ Shader "ScopeLensEffects/LensDistortion"
                     {
 
                         float2 cover = tex2Dlod(_ScopeLensCover, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rg;
-                        float s1 = StickMask(cover.r, gr, w1, _Stick.x, _Stick.z, _Stick2.x);
-                        float s2 = StickMask(cover.g, gr, w2, _Stick.y, _Stick.w, _Stick2.y);
+                        float s1 = StickMask(cover.r, gra, w1, _Stick.x, _Stick.z, _Stick2.x, arcRim);
+                        float s2 = StickMask(cover.g, gra, w2, _Stick.y, _Stick.w, _Stick2.y, arcRim);
                         if (stick1) m1 = max(m1, s1);
                         if (stick2) m2 = max(m2, s2);
                     }
                     if (arc1 && m1 > 1e-3)
-                        glare += RimArc(pixel, p, toPixel, gdir, _Arc.y, _Arc2.y, lensPixels, false) * (_Arc.x * m1);
+                        glare += RimArc(pixel, p, toPixel, adir, _Arc.y, _Arc2.y, lensPixels, false) * (_Arc.x * m1);
                     if (arc2 && m2 > 1e-3)
-                        glare += RimArc(pixel, p, toPixel, gdir, _Arc.w, _Arc2.w, lensPixels, true) * (_Arc.z * _Ghost.x * m2);
+                        glare += RimArc(pixel, p, toPixel, adir, _Arc.w, _Arc2.w, lensPixels, true) * (_Arc.z * _Ghost.x * m2);
                 }
 
                 float3 ghost = 0;
@@ -858,7 +914,7 @@ Shader "ScopeLensEffects/LensDistortion"
                     colour = lerp(colour, float3(4.0, 0.0, 4.0), 1.0 - smoothstep(0.03, 0.03 + stroke, length(p - centreAt)));
                     colour = lerp(colour, float3(4.0, 4.0, 0.0), 1.0 - smoothstep(0.012, 0.012 + stroke, length(p)));
 
-                    colour = lerp(colour, float3(4.0, 4.0, 4.0), 1.0 - smoothstep(0.0, stroke, abs(gr - ArcRim())));
+                    colour = lerp(colour, float3(4.0, 4.0, 4.0), 1.0 - smoothstep(0.0, stroke, abs(gra - ArcRimAt(adir))));
                     if (_Vig.x > 0.0)
                     {
                         float open = GameShadowOpen(pixel, p, p, toPixel);
@@ -1764,6 +1820,93 @@ Shader "ScopeLensEffects/LensDistortion"
                 [unroll] for (int n = -1; n <= 1; n++)
                     top = max(top, _ReticleMaxSrc.Load(int3(clamp(at + step * n, int2(0, 0), last), 0)).rgb);
                 return float4(top, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertFto
+            #pragma fragment fragFtoReticle
+            #pragma target 4.5
+
+            Texture2D<float4> _SgFtoReticleBase;
+            SamplerState sampler_linear_clamp;
+            float4 _SgFtoS0;
+            float4 _SgFtoFrame;
+            float4 _SgFtoParams;
+            float4 _SgFtoMode;
+
+            struct v2fFto { float4 pos : SV_POSITION; float3 clip : TEXCOORD0; };
+
+            v2fFto vertFto(appdata v)
+            {
+                v2fFto o;
+                float3 vtx = Widened(v.vertex.xyz);
+                float4 view = mul(UNITY_MATRIX_V, mul(unity_ObjectToWorld, float4(vtx, 1.0)));
+                view.xyz *= 1.0 - max(_LensPull, 0.0) / max(length(view.xyz), 1e-3);
+                o.pos = mul(NonJitteredProj, view);
+                #if UNITY_UV_STARTS_AT_TOP
+                o.clip = float3(o.pos.x, -o.pos.y, o.pos.w);
+                #else
+                o.clip = o.pos.xyw;
+                #endif
+                return o;
+            }
+
+            float4 fragFtoReticle(v2fFto i) : SV_Target
+            {
+                if (_SgFtoParams.z <= 0.0 || _SgFtoParams.x < 1.0) return float4(0, 0, 0, 1);
+                float2 s = (i.clip.xy / i.clip.z * 0.5 + 0.5) * _SgFtoFrame.zw;
+
+                float2 r = _SgFtoMode.x > 0.5 ? (floor(s) - _SgFtoS0.zw + 0.5) / _SgFtoParams.x : (s - _SgFtoS0.zw) / _SgFtoParams.x;
+                if (any(r < 0.0) || any(r > 1.0)) return float4(0, 0, 0, 1);
+                float3 a = _SgFtoReticleBase.SampleLevel(sampler_linear_clamp, r, 0).rgb;
+                return float4(a * saturate(_SgFtoParams.z), 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+            ColorMask RGB
+
+            CGPROGRAM
+            #pragma vertex vertFtoClear
+            #pragma fragment fragFtoClear
+            #pragma target 4.5
+
+            float4 _SgClearS0;
+            float4 _SgClearJinv;
+            float4 _SgClearParams;
+
+            struct v2fClear { float4 pos : SV_POSITION; };
+
+            v2fClear vertFtoClear(uint id : SV_VertexID)
+            {
+                v2fClear o;
+                float2 uv = float2((id << 1) & 2, id & 2);
+                o.pos = float4(uv * 2.0 - 1.0, UNITY_NEAR_CLIP_VALUE, 1.0);
+                return o;
+            }
+
+            float4 fragFtoClear(v2fClear i) : SV_Target
+            {
+                float2 t = float2(i.pos.x, _ProjectionParams.x < 0 ? i.pos.y : _ScreenParams.y - i.pos.y);
+                float2 d = t + _SgClearS0.zw - _SgClearS0.xy;
+                float2 c = float2(dot(_SgClearJinv.xy, d), dot(_SgClearJinv.zw, d));
+                if (dot(c, c) <= _SgClearParams.y * _SgClearParams.y) discard;
+                return float4(0, 0, 0, 1);
             }
             ENDCG
         }

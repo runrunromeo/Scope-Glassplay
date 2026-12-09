@@ -27,6 +27,7 @@ namespace ScopeLensEffects
 
         private static readonly Dictionary<string, string> Texts = new Dictionary<string, string>
         {
+            [Settings.BesideScopeKey] = "On: on a sight with a magnifier mode and a 1x red dot / holo (e.g. EOTech HHS-1), the 1x glass in front keeps its effects while the magnifier mode is on and you are not aiming. Off: no effect on it in that mode.",
             ["Edge Distortion"] = "How much the picture and reticle bend near the edge of the visible circle. It follows your eye, so the reticle (near the centre) hardly bends.",
             ["Edge Distortion Lens Anchor"] = "Where Edge Distortion is centred. 0 = on your eye (the reticle, which sits where you look, hardly bends). 1 = on the lens centre, so anything near the lens rim, the reticle too while raising the gun, is pulled in toward the middle.",
             ["Rim Arc Small Light Boost"] = "Lets small bright lights (a flashlight further away) make rim arcs, not only big ones. Also used for the ghost's rim arc. 0 = the arc follows the total light near the rim (a small light barely makes one). Higher = a small light counts more by its brightness than its size, up to a set level; big lights stay the same.",
@@ -55,7 +56,7 @@ namespace ScopeLensEffects
                 "How strong the whole effect is, for scopes and red dots: distortion, colour fringe, smear, shadow darkness, veil, rim arcs, ghosts and dirt visibility. Sizes, lengths and positions stay the same (at 50 % a ghost is as big but half as bright). 100 % = as set in the sections below.");
             Add(shown, inner, s, "1. General", "Skip Night Vision And Thermal Scopes", false);
             Add(shown, inner, s, "1. General", "Skip Light Effects With No Light", false);
-
+            Add(shown, inner, s, "9. Red Dot / Reflex", Settings.BesideScopeKey, false);
             s = "02. Eye Box";
             Add(shown, inner, s, "2. Eye Box", "Objective Diameter (mm)", false);
             Add(shown, inner, s, "2. Eye Box", "Eye Box Scale", false);

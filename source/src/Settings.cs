@@ -59,8 +59,12 @@ namespace ScopeLensEffects
 
         internal static ConfigEntry<bool> RedDotEnabled;
         internal static ConfigEntry<bool> RedDotLiveFrame;
-        internal static ConfigEntry<bool> RedDotKeepAimedFrame, RedDotFrameDepth;
+        internal static ConfigEntry<bool> RedDotKeepAimedFrame, RedDotFrameDepth, RedDotBesideScope;
+        internal const string BesideScopeKey = "1x Sight Effect In Magnifier Mode";
+
+        internal static bool HideFtoLeaks => true;
         internal static ConfigEntry<float> RedDotReticleLight, ScopeReticleLight;
+        internal static ConfigEntry<float> RedDotLightLeak;
 
         internal const bool Release = true;
 
@@ -227,6 +231,8 @@ namespace ScopeLensEffects
             RedDotKeepAimedFrame = hidden.Bind(redDot, "Frame Keeps Aimed Shape", true, Describe("", 79));
             RedDotFrameDepth = hidden.Bind(redDot, "Frame Follows Housing Depth", true, Describe("", 78));
             RedDotReticleLight = hidden.Bind(redDot, "Reticle Light In Effects", 0f, Describe("", 70, new AcceptableValueRange<float>(0f, 1f)));
+            RedDotBesideScope = hidden.Bind(redDot, BesideScopeKey, true, Describe("", 75));
+            RedDotLightLeak = hidden.Bind(redDot, "Light Leak Past Frame", 0.25f, Describe("", 69, new AcceptableValueRange<float>(0f, 0.3f)));
             BindRedDotCopies(config);
             ReleaseMenu.Bind(shown, hidden);
         }

@@ -4,7 +4,7 @@
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>ScopeGlassplay</AssemblyName>
     <RootNamespace>ScopeLensEffects</RootNamespace>
-    <Version>1.0.0</Version>
+    <Version>1.1.0</Version>
     <Product>Scope Glassplay</Product>
     <Description>Lens effects for scopes and red dot / reflex sights.</Description>
     <DefineConstants>$(DefineConstants);PUBLIC_RELEASE</DefineConstants>
