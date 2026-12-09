@@ -41,6 +41,8 @@ A BepInEx client mod for **SPT 4.1.6**.
 **Red dot and reflex sights**
 
 - The same effects on red dot and reflex glass (no eye box shadow), drawn inside each sight's own window shape, with their own settings.
+- A light just outside an open reflex glass fades the effects in and out instead of switching them.
+- **Flip magnifiers** (such as the EOTech HHS-1): with the magnifier on and while not aiming, the 1x sight in front keeps its effects (**1x Sight Effect In Magnifier Mode**, on by default). A light behind a magnifier's reticle keeps its ghost.
 
 **Other**
 
@@ -49,7 +51,7 @@ A BepInEx client mod for **SPT 4.1.6**.
 
 ## Which sights
 
-The effects come from built-in data for each sight: about 120 scope lenses and 115 red dot / reflex glasses, vanilla and modded. **A sight that is not vanilla and not from the mods below gets no effect at all: it looks the same as without this mod**.
+The effects come from built-in data for each sight: about 150 scope lenses and 135 red dot / reflex glasses, vanilla and modded. A sight uses its data on any gun. **A sight that is not vanilla and not from the mods below gets no effect at all: it looks the same as without this mod.** Newer versions of Scope Glassplay can add more sights.
 
 Supported sights mod list :
 
@@ -67,13 +69,15 @@ Supported sights mod list :
 
 [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi)
 
+[Sankese Arms](https://sp-mod.com/mod/3499/sankese-arms)
+
 ## Settings (F12)
 
 Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at the top to see every setting.
 
 | Section | What is there |
 |---|---|
-| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Light Effects With No Light. |
+| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Light Effects With No Light, 1x Sight Effect In Magnifier Mode. |
 | **02. Eye Box** | How big the eye box is and how forgiving your eye position is. |
 | **03-06. Scope** | Look (distortion, colour fringe, smear, shadow), Real Light (veil, rim arcs), Light Ghost, Dirt. |
 | **07-10. Red Dot** | The same for red dot and reflex sights. |
@@ -84,10 +88,14 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 ## Requirements
 
 - SPT 4.1.6.
-- Recommeded : [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) , [Stance Overhaul](https://github.com/space-commits/spt-stance-overhaul).
+- Recommended : [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport)
+- Optional : [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0) , [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium) , [Eco's WW2 Pack](https://sp-mod.com/mod/2884/ecos-ww2-pack) , [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons) , [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) , [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) , [Sankese Arms](https://sp-mod.com/mod/3499/sankese-arms)
 
-  The built-in data was made with [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) sight models.
-- Optional : [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0) , [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium) , [Eco's WW2 Pack](https://sp-mod.com/mod/2884/ecos-ww2-pack) , [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons) , [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) , [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi).
+## Compatibility
+
+- **Works with [FuckTheseOptics](https://github.com/SPT-FuckThisGame/SPT-FuckTheseOptics)**, including its Pixel-locked optics.
+- With Pixel-locked optics on, a few scopes (mostly modded flip magnifiers) show leftovers of FuckTheseOptics' own scope picture: four white squares or a thin flickering ring at the edge of the lens while aiming, and a light arc in the lens after you stop aiming at a strong light. They come from FuckTheseOptics (they also show with Scope Glassplay turned off). Scope Glassplay hides them by itself whenever Pixel-locked optics are on; nothing to set.
+- Sparkles inside the scope picture after aiming at a bright light also come from FuckTheseOptics. They are part of its picture, Scope Glassplay has no way to hide them.
 
 ## Install
 
@@ -97,10 +105,6 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 To uninstall, delete the `BepInEx/plugins/ScopeGlassplay` folder.
 
 The settings file is `BepInEx/config/com.runrunromeo.scopeglassplay.cfg`.
-
-## Source code
-
-The `source` folder has the full source of this DLL, including the shader. See `source/README.md` to build it. The built-in sight data is not part of the source.
 
 ## Disclaimer
 
