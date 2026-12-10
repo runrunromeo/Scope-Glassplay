@@ -8,7 +8,8 @@ namespace ScopeLensEffects
     internal static class Settings
     {
         internal static ConfigEntry<bool> Enabled;
-        internal static ConfigEntry<bool> SkipDigital;
+        internal static ConfigEntry<bool> SkipDigital, SkipDigitalClipOn;
+        internal const string SkipDigitalClipOnKey = "Skip Night Vision / Thermal Clip-Ons";
 
         internal static ConfigEntry<float> ObjectiveMm;
         internal static ConfigEntry<float> EyeBoxScale;
@@ -65,6 +66,8 @@ namespace ScopeLensEffects
         internal static bool HideFtoLeaks => true;
         internal static ConfigEntry<float> RedDotReticleLight, ScopeReticleLight;
         internal static ConfigEntry<float> RedDotLightLeak;
+        internal static ConfigEntry<float> FarLightFade;
+        internal const string FarLightFadeKey = "Far Light Fade Distance (m)";
 
         internal const bool Release = true;
 
@@ -183,7 +186,13 @@ namespace ScopeLensEffects
             Enabled = config.Bind(general, "Enabled", true,
                 Describe("Turn all lens effects on or off.", 100));
             SkipDigital = config.Bind(general, "Skip Night Vision And Thermal Scopes", true,
-                Describe("Leave scopes that show an electronic picture (night vision, thermal) untouched.", 80));
+                Describe("Leave scopes and sights that show an electronic picture (night vision, thermal) untouched, including a night vision / thermal clip-on used alone. A clip-on in front of another scope follows Skip Night Vision / Thermal Clip-Ons instead.", 80));
+
+            SkipDigitalClipOn = config.Bind(general, SkipDigitalClipOnKey, false,
+                Describe("Only for a night vision / thermal clip-on (e.g. SkeetIR from MakeMagnifierGreatAgain) mounted in front of another scope, while the clip-on is in use. Off: the scope behind keeps its effects. On: no effects then, like a thermal scope.", 79));
+
+            FarLightFade = config.Bind(general, FarLightFadeKey, 12f,
+                Describe("How far away (metres) a light still gives its full rim arcs, ghosts and lit dirt, on scopes and red dots. Further away they fade out evenly and are gone at twice this distance (12: full up to 12 m, half at 18 m, none from 24 m). The sky (sun, moon) always counts. The light itself is never dimmed.", 72, new AcceptableValueRange<float>(10f, 100f)));
 
             ObjectiveMm = config.Bind(eye, "Objective Diameter (mm)", 24f,
                 Describe("Front lens size. With the current zoom it sets the exit pupil: higher zoom = smaller eye box.", 100, new AcceptableValueRange<float>(5f, 80f)));

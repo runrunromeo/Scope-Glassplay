@@ -55,7 +55,9 @@ namespace ScopeLensEffects
             overall = Percent(shown, s, "Overall Strength", 0f,
                 "How strong the whole effect is, for scopes and red dots: distortion, colour fringe, smear, shadow darkness, veil, rim arcs, ghosts and dirt visibility. Sizes, lengths and positions stay the same (at 50 % a ghost is as big but half as bright). 100 % = as set in the sections below.");
             Add(shown, inner, s, "1. General", "Skip Night Vision And Thermal Scopes", false);
+            Add(shown, inner, s, "1. General", Settings.SkipDigitalClipOnKey, false);
             Add(shown, inner, s, "1. General", "Skip Light Effects With No Light", false);
+            Add(shown, inner, s, "1. General", Settings.FarLightFadeKey, false);
             Add(shown, inner, s, "9. Red Dot / Reflex", Settings.BesideScopeKey, false);
             s = "02. Eye Box";
             Add(shown, inner, s, "2. Eye Box", "Objective Diameter (mm)", false);

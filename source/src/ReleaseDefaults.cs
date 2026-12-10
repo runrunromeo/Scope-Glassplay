@@ -6,6 +6,8 @@ namespace ScopeLensEffects
         {
             "1. General", "Enabled", "true",
             "1. General", "Skip Night Vision And Thermal Scopes", "true",
+            "1. General", "Skip Night Vision / Thermal Clip-Ons", "false",
+            "1. General", "Far Light Fade Distance (m)", "12",
             "2. Eye Box", "Objective Diameter (mm)", "70.5",
             "2. Eye Box", "Eye Box Scale", "10",
             "2. Eye Box", "Ignore Steady Offset", "true",

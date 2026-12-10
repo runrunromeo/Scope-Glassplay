@@ -107,7 +107,7 @@ namespace ScopeLensEffects
         private static bool warnedCopy;
 
         private static Renderer cachedLens;
-        private static bool cachedSkipDigital;
+        private static bool cachedSkipDigital, cachedDigital, cachedRawDigital;
         private static bool cachedAllowed;
         private static Vector3 center, axisU, axisV, axisN;
         private static float radius;
@@ -148,6 +148,8 @@ namespace ScopeLensEffects
             Step("shader and textures checked");
             if (!scopeShown.ContainsKey(lens)) RecallScope(lens);
             Step("saved scope recalled");
+            if (!scopeShown.ContainsKey(lens))
+                NoteNoSavedData(lens, "scope", knownScopes.ContainsKey(ScopeKey(lens)) ? "its saved data does not fit this glass's shape" : "no saved data");
 
             if (FtoCompat.LockedThisFrame && !scopeShown.ContainsKey(lens)) return;
 
@@ -634,6 +636,8 @@ namespace ScopeLensEffects
         {
             const bool mips = true, maps = true;
 
+            RecordFar(command, lens, camera, target);
+
             command.SetGlobalVector(SteadyId, Vector4.zero);
             command.SetRenderTarget(new RenderTargetIdentifier(bright), depthId);
             command.ClearRenderTarget(false, true, Color.clear);
@@ -757,6 +761,7 @@ namespace ScopeLensEffects
                 command.ReleaseTemporaryRT(SteadyBId);
             }
             command.SetGlobalVector(SteadyId, Vector4.zero);
+            ReleaseFar(command);
         }
 
         private static readonly Dictionary<string, Vector2[]> dustOffsetsByKey = new Dictionary<string, Vector2[]>();
@@ -1171,15 +1176,27 @@ namespace ScopeLensEffects
         private static bool Describe(Renderer lens)
         {
             bool skipDigital = Settings.SkipDigital.Value;
-            if (lens == cachedLens && skipDigital == cachedSkipDigital) return cachedAllowed;
+
+            bool rawDigital = DigitalNow(lens);
+            clipOnNow = rawDigital && (digitalClipOn != null || digitalBorrowed != null);
+            bool digital = rawDigital && (clipOnNow ? Settings.SkipDigitalClipOn.Value : skipDigital);
+            if (lens == cachedLens && rawDigital != cachedRawDigital)
+                Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': night vision / thermal turned {(rawDigital ? "on" : "off")} while in use" +
+                    (clipOnNow ? $" by the clip-on in front ('{(digitalClipOn != null ? digitalClipOn.name.Replace("(Clone)", "") : "-")}', " +
+                        $"thermal / night vision part {(digitalBorrowed != null ? "'" + digitalBorrowed.name + "' borrowed from outside the scope" : "the scope's own")}; " +
+                        $"Skip Night Vision / Thermal Clip-Ons {(Settings.SkipDigitalClipOn.Value ? "on" : "off")})" : "") +
+                    $": effects {(digital ? "off" : rawDigital ? "kept on" : "on")}");
+            cachedRawDigital = rawDigital;
+            if (lens == cachedLens && skipDigital == cachedSkipDigital && digital == cachedDigital) return cachedAllowed;
             cachedLens = lens;
             cachedSkipDigital = skipDigital;
+            cachedDigital = digital;
             bool allowed = true;
             string reason = null;
-            if (allowed && skipDigital && IsDigital(lens))
+            if (allowed && digital)
             {
                 allowed = false;
-                reason = "night vision / thermal scope";
+                reason = clipOnNow ? "night vision / thermal clip-on in front, Skip Night Vision / Thermal Clip-Ons on" : "night vision / thermal scope";
             }
             string scope = lens.name;
             for (Transform t = lens.transform; t != null; t = t.parent)
@@ -1516,6 +1533,19 @@ namespace ScopeLensEffects
                 (step > 0 ? $", redrawn {LensPulls[step] * 1000f:0.#} mm nearer the eye" : ""));
         }
 
+        private static readonly HashSet<string> notedNoData = new HashSet<string>();
+
+        private static void NoteNoSavedData(Renderer lens, string kind, string why)
+        {
+            string key = ScopeKey(lens);
+            if (notedNoData.Count > 200 || !notedNoData.Add(key)) return;
+            Transform root = lens.transform;
+            while (root.parent != null && !root.parent.name.StartsWith("mod_", StringComparison.OrdinalIgnoreCase)) root = root.parent;
+            string item = root.parent != null ? root.name.Replace("(Clone)", "") : ScopeName(lens);
+            Plugin.Log.LogInfo($"[ScopeLens] {kind} '{item}' ({ScopeName(lens).Replace("(Clone)", "")}, model path '{key}'): {why}, so no effect on it. " +
+                "If this sight should be supported, another mod may have replaced its model.");
+        }
+
         private static string ScopeName(Renderer lens)
         {
             for (Transform t = lens.transform; t != null; t = t.parent)
@@ -1523,23 +1553,76 @@ namespace ScopeLensEffects
             return lens.transform.parent != null ? lens.transform.parent.name : lens.name;
         }
 
-        private static bool IsDigital(Renderer lens)
+        private static Renderer digitalLens;
+        private static OpticSight digitalSight;
+        private static bool digitalFailed;
+
+        private static Transform digitalClipOn, digitalBorrowed;
+        private static bool clipOnNow;
+
+        private static Transform SightRoot(Transform part)
+        {
+            Transform t = part;
+            while (t != null && t.parent != null && !t.parent.name.StartsWith("mod_", StringComparison.OrdinalIgnoreCase)) t = t.parent;
+            return t != null && t.parent != null ? t : null;
+        }
+
+        private static bool IsDigitalDevice(Transform root, Transform skip)
+        {
+            if (root == null) return false;
+            foreach (ScopeThermalVisionData t in root.GetComponentsInChildren<ScopeThermalVisionData>(true))
+                if (t != null && t.ThermalVision && (skip == null || !t.transform.IsChildOf(skip)) && SightRoot(t.transform) == root) return true;
+            foreach (ScopeNightVisionData n in root.GetComponentsInChildren<ScopeNightVisionData>(true))
+                if (n != null && n.NightVision && (skip == null || !n.transform.IsChildOf(skip)) && SightRoot(n.transform) == root) return true;
+            return false;
+        }
+
+        private static Transform FindClipOn(Renderer lens)
+        {
+            Transform own = SightRoot(lens.transform);
+            Transform holder = own != null ? SightRoot(own.parent.parent) : null;
+            bool clipOn = holder != null && IsDigitalDevice(holder, own);
+            Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}': sight item '{(own != null ? own.name : "none")}', " +
+                $"mounted in '{(holder != null ? holder.name : "nothing (a weapon or mount slot)")}'" +
+                (clipOn ? ": that is a night vision / thermal clip-on in front, so Skip Night Vision / Thermal Clip-Ons decides while it is in use" : ""));
+            return clipOn ? holder : null;
+        }
+
+        private static bool DigitalNow(Renderer lens)
         {
             try
             {
-                OpticSight own = null;
-                foreach (OpticSight sight in lens.GetComponentsInParent<OpticSight>(true))
-                    if (sight.LensRenderer == lens) { own = sight; break; }
-                if (own == null) own = lens.GetComponentInParent<OpticSight>();
-                if (own == null) return false;
-                ScopeData data = own.ScopeData != null ? own.ScopeData : own.GetComponent<ScopeData>();
+                if (lens != digitalLens)
+                {
+                    digitalLens = lens;
+                    digitalSight = null;
+                    foreach (OpticSight sight in lens.GetComponentsInParent<OpticSight>(true))
+                        if (sight.LensRenderer == lens) { digitalSight = sight; break; }
+                    if (digitalSight == null) digitalSight = lens.GetComponentInParent<OpticSight>();
+                    digitalClipOn = FindClipOn(lens);
+                }
+                digitalBorrowed = null;
+                if (digitalSight == null) return false;
+                ScopeData data = digitalSight.ScopeData != null ? digitalSight.ScopeData : digitalSight.GetComponent<ScopeData>();
                 if (data == null) return false;
-                return (data.NightVisionData != null && data.NightVisionData.NightVision)
-                    || (data.ThermalVisionData != null && data.ThermalVisionData.ThermalVision);
+                bool night = data.NightVisionData != null && data.NightVisionData.NightVision;
+                bool thermal = data.ThermalVisionData != null && data.ThermalVisionData.ThermalVision;
+
+                Transform own = SightRoot(lens.transform);
+                if (own != null)
+                {
+                    if (thermal && !data.ThermalVisionData.transform.IsChildOf(own)) digitalBorrowed = data.ThermalVisionData.transform;
+                    else if (night && !data.NightVisionData.transform.IsChildOf(own)) digitalBorrowed = data.NightVisionData.transform;
+                }
+                return night || thermal;
             }
             catch (Exception error)
             {
-                Plugin.Log.LogWarning("[ScopeLens] could not read the scope's night vision / thermal flags: " + error.Message);
+                if (!digitalFailed)
+                {
+                    digitalFailed = true;
+                    Plugin.Log.LogWarning("[ScopeLens] could not read the scope's night vision / thermal flags: " + error.Message);
+                }
                 return false;
             }
         }
@@ -1777,7 +1860,7 @@ namespace ScopeLensEffects
         private const int ShapeBins = 128, ShapeSize = 512;
         private static readonly float[] Circle = Enumerable.Repeat(1f, ShapeBins).ToArray();
         private static Renderer dotLens;
-        private static bool dotAllowed;
+        private static bool dotAllowed, dotSkipDigital;
         private static Vector3 dotCenter, dotAxisU, dotAxisV;
         private static float dotRadius, dotExtent, dotHalfU, dotHalfV;
 
@@ -2663,6 +2746,11 @@ namespace ScopeLensEffects
 
             if (!live)
             {
+                if (known)
+                {
+                    LoadKnownDots();
+                    if (!knownDots.ContainsKey(ScopeKey(lens))) NoteNoSavedData(lens, "red dot / reflex sight", "no saved data");
+                }
                 command.SetGlobalFloat(DotWideId, 1f);
                 command.EndSample("Scope Lens Effects (red dot)");
                 return;
@@ -2811,8 +2899,10 @@ namespace ScopeLensEffects
 
         private static bool DescribeCollimator(Renderer lens, RenderTexture target, bool fallback, Camera camera)
         {
-            if (lens == dotLens) return dotAllowed;
+            bool skipDigital = Settings.SkipDigital.Value;
+            if (lens == dotLens && skipDigital == dotSkipDigital) return dotAllowed;
             dotLens = lens;
+            dotSkipDigital = skipDigital;
             MeshFilter filterComponent = lens.GetComponent<MeshFilter>();
             Mesh mesh = filterComponent != null ? filterComponent.sharedMesh : null;
             Bounds bounds = mesh != null ? mesh.bounds : lens.localBounds;
@@ -2845,6 +2935,11 @@ namespace ScopeLensEffects
             dotCenter = centre;
             dotAllowed = dotRadius > 1e-5f;
 
+            bool digitalDevice = false;
+            try { digitalDevice = IsDigitalDevice(SightRoot(lens.transform), null); }
+            catch (Exception error) { Plugin.Log.LogWarning("[ScopeLens][red dot] could not check for a night vision / thermal device: " + error.Message); }
+            if (skipDigital && digitalDevice) dotAllowed = false;
+
             dotExtent = dotAllowed ? 1.08f * Mathf.Sqrt(dotHalfU * dotHalfU + dotHalfV * dotHalfV) / dotRadius : 1f;
 
             string path = lens.name;
@@ -2852,7 +2947,7 @@ namespace ScopeLensEffects
             for (Transform t = lens.transform.parent; t != null && depth < 5; t = t.parent, depth++) path = t.name + "/" + path;
             Material shared = lens.sharedMaterial;
             Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{path}' ({(fallback ? "not handed over by the game, found on the current sight mode" : "handed over by the game")}) | " +
-                $"effect {(dotAllowed ? "on" : "off (no glass disc)")} | " +
+                $"effect {(dotAllowed ? "on" : digitalDevice && skipDigital ? "off (part of a night vision / thermal device)" : "off (no glass disc)")} | " +
                 $"mesh {(mesh != null ? mesh.name : "none")} size {size.x:0.0000} x {size.y:0.0000} x {size.z:0.0000}, half sides {dotHalfU:0.0000} / {dotHalfV:0.0000} | " +
                 $"material '{(shared != null ? shared.name : "none")}' shader '{(shared != null && shared.shader != null ? shared.shader.name : "none")}' | " +
                 $"target {target.width}x{target.height} {target.graphicsFormat}");
@@ -3073,6 +3168,7 @@ namespace ScopeLensEffects
             savedEyes.Clear();
             heldEyes.Clear();
             ReleaseScopeReticle();
+            ReleaseFarHook();
             if (parallaxShape != null) { parallaxShape.Release(); Object.Destroy(parallaxShape); parallaxShape = null; }
             if (parallaxSeen != null) { parallaxSeen.Release(); Object.Destroy(parallaxSeen); parallaxSeen = null; }
             if (parallaxCentre != null) { parallaxCentre.Release(); Object.Destroy(parallaxCentre); parallaxCentre = null; }

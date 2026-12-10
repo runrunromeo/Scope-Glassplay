@@ -130,6 +130,28 @@ Shader "ScopeLensEffects/LensDistortion"
             return saturate((_FtoClip.y - length(mul(toPixel, p))) / 1.5);
         }
 
+        float4 _FarFade;
+        sampler2D _ScopeLensFar;
+        UNITY_DECLARE_DEPTH_TEXTURE(_CameraDepthTexture);
+        float FarFadeAt(float2 pixel)
+        {
+            if (_FarFade.x < 0.5) return 1.0;
+            float d = tex2Dlod(_ScopeLensFar, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).r;
+            if (!(d > 0.0)) return 1.0;
+            return 1.0 - saturate((d - _FarFade.y) / max(_FarFade.y, 0.01));
+        }
+
+        float EyeMetres(float2 uv)
+        {
+            float raw = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv, 0, 0));
+            #if UNITY_REVERSED_Z
+            if (raw <= 1e-7) return 0.0;
+            #else
+            if (raw >= 0.9999999) return 0.0;
+            #endif
+            return LinearEyeDepth(raw);
+        }
+
         sampler2D _ScopeLensShapeLive;
 
         float FrameSize() { return _ShapeInfo.w > 0.01 ? _ShapeInfo.w : 1.0; }
@@ -569,6 +591,8 @@ Shader "ScopeLensEffects/LensDistortion"
             float3 lights = c * saturate((dot(c, float3(0.2126, 0.7152, 0.0722)) - t) / t) * inside;
 
             lights *= FtoInside(i.lens, toPixel);
+
+            lights *= FarFadeAt(pixel);
 
             if (_Steady.x > 0.5) lights *= SteadyGain(i.pos.xy);
             return lights;
@@ -1907,6 +1931,85 @@ Shader "ScopeLensEffects/LensDistortion"
                 float2 c = float2(dot(_SgClearJinv.xy, d), dot(_SgClearJinv.zw, d));
                 if (dot(c, c) <= _SgClearParams.y * _SgClearParams.y) discard;
                 return float4(0, 0, 0, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vert
+            #pragma fragment fragFar
+
+            sampler2D _SgFarA, _SgFarB;
+            float4 _SgFarMode;
+
+            float FarRaw(float2 uv)
+            {
+                if (_SgFarMode.x > 1.5) return EyeMetres(uv);
+                float a = tex2Dlod(_SgFarA, float4(uv, 0, 0)).r;
+                if (_SgFarMode.x > 0.5) return max(a, 0.0);
+                float b = tex2Dlod(_SgFarB, float4(uv, 0, 0)).r;
+                return b > 1e-3 ? max(a / b, 0.0) : 0.0;
+            }
+
+            float4 fragFar(v2f i) : SV_Target
+            {
+                float2 uv = i.pos.xy * _ScopeLensCopy_TexelSize.xy;
+                float d = FarRaw(uv);
+                if (!(d > 0.0) && _SgFarMode.y > 0.5)
+                {
+                    float nearest = 0.0;
+                    [unroll] for (int k = 0; k < 12; k++)
+                    {
+                        float angle = k * (6.2831853 / 12.0);
+                        float2 dir = float2(cos(angle), sin(angle)) * _ScopeLensCopy_TexelSize.xy;
+                        [unroll] for (int r = 1; r <= 3; r++)
+                        {
+                            float n = FarRaw(uv + dir * (_SgFarMode.y * r / 3.0));
+                            if (n > 0.0) nearest = nearest > 0.0 ? min(nearest, n) : n;
+                        }
+                    }
+                    d = nearest;
+                }
+                return float4(d, d, d, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            Blend Off
+
+            CGPROGRAM
+            #pragma vertex vertScopeDistance
+            #pragma fragment fragScopeDistance
+            #pragma target 4.5
+
+            float4 _SgFarSize;
+
+            struct v2fDistance { float4 pos : SV_POSITION; };
+
+            v2fDistance vertScopeDistance(uint id : SV_VertexID)
+            {
+                v2fDistance o;
+                float2 uv = float2((id << 1) & 2, id & 2);
+                o.pos = float4(uv * 2.0 - 1.0, UNITY_NEAR_CLIP_VALUE, 1.0);
+                return o;
+            }
+
+            float4 fragScopeDistance(v2fDistance i) : SV_Target
+            {
+                float d = EyeMetres(i.pos.xy * _SgFarSize.xy);
+                return float4(d, d, d, 1);
             }
             ENDCG
         }
