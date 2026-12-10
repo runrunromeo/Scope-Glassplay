@@ -46,7 +46,8 @@ A BepInEx client mod for **SPT 4.1.6**.
 
 **Other**
 
-- **Night vision and thermal scopes** are left untouched (can be turned off).
+- **Far lights fade:** a light far away gives weaker ghosts, rim arcs and lit dirt (**Far Light Fade Distance**: full effect up to 12 m by default, none at twice that distance; 10-100 m).
+- **Night vision and thermal scopes** are left untouched (can be turned off). A night vision / thermal **clip-on in front of a scope** (such as the SkeetIR with [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)) has its own switch: by default the scope behind keeps its effects.
 - **Skip Light Effects With No Light** (on by default): with no bright light in view, the light effects are not drawn at all, which saves graphics card time.
 
 ## Which sights
@@ -59,9 +60,9 @@ Supported sights mod list :
 
 [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0)
 
-[Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium)
+[Eco's Attachment Emporium](https://github.com/Eco9341/tarkovMods)
 
-[Eco's WW2 Pack](https://sp-mod.com/mod/2884/ecos-ww2-pack)
+[Eco's WW2 Pack](https://github.com/Eco9341/Eco-WW2-Pack/tree/main/EcoWW2Pack/Resources/bundles/Mods)
 
 [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons)
 
@@ -69,7 +70,9 @@ Supported sights mod list :
 
 [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi)
 
-[Sankese Arms](https://sp-mod.com/mod/3499/sankese-arms)
+[Sankese Arms](https://gitlab.com/Sankese/SankeseArms/-/tree/main?ref_type=heads)
+
+[Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)
 
 ## Settings (F12)
 
@@ -77,7 +80,7 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 | Section | What is there |
 |---|---|
-| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Light Effects With No Light, 1x Sight Effect In Magnifier Mode. |
+| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Night Vision / Thermal Clip-Ons, Skip Light Effects With No Light, Far Light Fade Distance, 1x Sight Effect In Magnifier Mode. |
 | **02. Eye Box** | How big the eye box is and how forgiving your eye position is. |
 | **03-06. Scope** | Look (distortion, colour fringe, smear, shadow), Real Light (veil, rim arcs), Light Ghost, Dirt. |
 | **07-10. Red Dot** | The same for red dot and reflex sights. |
@@ -89,13 +92,15 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 - SPT 4.1.6.
 - Recommended : [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport)
-- Optional : [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0) , [Eco's Attachment Emporium](https://sp-mod.com/mod/2882/ecos-attachment-emporium) , [Eco's WW2 Pack](https://sp-mod.com/mod/2884/ecos-ww2-pack) , [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons) , [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) , [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) , [Sankese Arms](https://sp-mod.com/mod/3499/sankese-arms)
+- Optional : [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0) , [Eco's Attachment Emporium](https://github.com/Eco9341/tarkovMods) , [Eco's WW2 Pack](https://github.com/Eco9341/Eco-WW2-Pack/tree/main/EcoWW2Pack/Resources/bundles/Mods) , [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons) , [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) , [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) , [Sankese Arms](https://gitlab.com/Sankese/SankeseArms/-/tree/main?ref_type=heads) , [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)
 
 ## Compatibility
 
 - **Works with [FuckTheseOptics](https://github.com/SPT-FuckThisGame/SPT-FuckTheseOptics)**, including its Pixel-locked optics.
 - With Pixel-locked optics on, a few scopes (mostly modded flip magnifiers) show leftovers of FuckTheseOptics' own scope picture: four white squares or a thin flickering ring at the edge of the lens while aiming, and a light arc in the lens after you stop aiming at a strong light. They come from FuckTheseOptics (they also show with Scope Glassplay turned off). Scope Glassplay hides them by itself whenever Pixel-locked optics are on; nothing to set.
 - Sparkles inside the scope picture after aiming at a bright light also come from FuckTheseOptics. They are part of its picture, Scope Glassplay has no way to hide them.
+
+- **Works with [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)**
 
 ## Install
 
