@@ -52,7 +52,7 @@ A BepInEx client mod for **SPT 4.1.6**.
 
 ## Which sights
 
-The effects come from built-in data for each sight: about 150 scope lenses and 135 red dot / reflex glasses, vanilla and modded. A sight uses its data on any gun. **A sight that is not vanilla and not from the mods below gets no effect at all: it looks the same as without this mod.** Newer versions of Scope Glassplay can add more sights.
+The effects come from built-in data for each sight: about 165 scope lenses and 140 red dot / reflex glasses, vanilla and modded. Vanilla sights whose model WTT - Content Backport or Epic's All In One replaces have data for both models, so they work with or without those mods. A sight uses its data on any gun. **A sight that is not vanilla and not from the mods below gets no effect at all: it looks the same as without this mod.** Newer versions of Scope Glassplay can add more sights.
 
 Supported sights mod list :
 
@@ -91,8 +91,7 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 ## Requirements
 
 - SPT 4.1.6.
-- Recommended : [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport)
-- Optional : [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0) , [Eco's Attachment Emporium](https://github.com/Eco9341/tarkovMods) , [Eco's WW2 Pack](https://github.com/Eco9341/Eco-WW2-Pack/tree/main/EcoWW2Pack/Resources/bundles/Mods) , [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons) , [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) , [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) , [Sankese Arms](https://gitlab.com/Sankese/SankeseArms/-/tree/main?ref_type=heads) , [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)
+- Optional mods : [WTT - Content Backport](https://github.com/WelcomeToThursday/WTT-Backport) , [WTT - Armory](https://github.com/WelcomeToThursday/WTT-Armory/tree/4.0) , [Eco's Attachment Emporium](https://github.com/Eco9341/tarkovMods) , [Eco's WW2 Pack](https://github.com/Eco9341/Eco-WW2-Pack/tree/main/EcoWW2Pack/Resources/bundles/Mods) , [Epic's All In One](https://github.com/EpicRangeTime/EpicRangeTime-Weapons) , [Eukyre's Consortium of Things](https://github.com/eukyre/Eukyre-Consortium) , [ISB-Aishi](https://github.com/Sam-C-137/ISB-Aishi) , [Sankese Arms](https://gitlab.com/Sankese/SankeseArms/-/tree/main?ref_type=heads) , [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)
 
 ## Compatibility
 
