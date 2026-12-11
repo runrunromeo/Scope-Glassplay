@@ -1508,10 +1508,24 @@ namespace ScopeLensEffects
                 if (t.name.StartsWith("scope_", StringComparison.OrdinalIgnoreCase)) break;
             }
             MeshFilter filter = lens.GetComponent<MeshFilter>();
-            key = string.Join("/", names) + "|" + (filter != null && filter.sharedMesh != null ? filter.sharedMesh.name : "?");
+            string path = string.Join("/", names);
+
+            if (KeyAliases.TryGetValue(path, out string same))
+            {
+                if (notedAliases.Add(path)) Plugin.Log.LogInfo($"[ScopeLens] '{path}' is the same glass as '{same}': it uses that glass's saved frame and dirt");
+                path = same;
+            }
+            key = path + "|" + (filter != null && filter.sharedMesh != null ? filter.sharedMesh.name : "?");
             scopeKeys[lens] = key;
             return key;
         }
+
+        private static readonly Dictionary<string, string> KeyAliases = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            { "Reticle/Reticle_Lens_Attachment/Reticle_Lens_Attachment_Green", "Reticle/Reticle_Lens_Attachment/Reticle_Lens_Attachment_Red" },
+            { "Reticle_Lens_Attachment/Reticle_Lens_Attachment_Green", "Reticle_Lens_Attachment/Reticle_Lens_Attachment_Red" },
+        };
+        private static readonly HashSet<string> notedAliases = new HashSet<string>();
 
         private static void RecallScope(Renderer lens)
         {
@@ -2530,6 +2544,56 @@ namespace ScopeLensEffects
 
         private static readonly Dictionary<Renderer, int> standInWay = new Dictionary<Renderer, int>();
 
+        private static bool standInHooked;
+        private static int standInResets;
+        private static readonly List<Renderer> standInDead = new List<Renderer>();
+
+        private static Material standInMaterial;
+        private static bool standInMaterialTried;
+
+        private static Material StandInMaterial()
+        {
+            if (standInMaterialTried) return standInMaterial;
+            standInMaterialTried = true;
+            Shader shader = Shader.Find("Hidden/Internal-Colored");
+            if (shader == null)
+            {
+                Plugin.Log.LogWarning("[ScopeLens][red dot] Unity's 'Hidden/Internal-Colored' shader not found: stand-ins keep no material (hidden only by switching them off)");
+                return null;
+            }
+            standInMaterial = new Material(shader) { name = "Scope Lens Effects (stand-in, draws nothing)", hideFlags = HideFlags.HideAndDontSave, renderQueue = 3000 };
+            standInMaterial.SetInt("_SrcBlend", (int)BlendMode.Zero);
+            standInMaterial.SetInt("_DstBlend", (int)BlendMode.One);
+            standInMaterial.SetInt("_ZWrite", 0);
+            standInMaterial.SetInt("_Cull", (int)CullMode.Off);
+            standInMaterial.SetColor("_Color", new Color(0f, 0f, 0f, 0f));
+            Plugin.Log.LogInfo("[ScopeLens][red dot] stand-in material made (Unity's 'Hidden/Internal-Colored', blend zero/one, no depth: draws nothing if a camera draws it)");
+            return standInMaterial;
+        }
+
+        private static bool IsStandIn(Renderer r)
+        {
+            return r != null && standInWay.ContainsKey(r);
+        }
+
+        private static void StandInPreCull(Camera camera)
+        {
+            if (standInWay.Count == 0) return;
+            foreach (KeyValuePair<Renderer, int> pair in standInWay)
+            {
+                Renderer r = pair.Key;
+                if (r == null) { standInDead.Add(r); continue; }
+                bool reset = pair.Value == 0 ? !r.forceRenderingOff : r.enabled;
+                if (!reset) continue;
+                if (pair.Value == 0) r.forceRenderingOff = true; else r.enabled = false;
+                if (standInResets++ < 3)
+                    Plugin.Log.LogWarning($"[ScopeLens][red dot] stand-in for '{r.name}' was switched back on by something else (game or another mod; it would show bright purple): hidden again");
+            }
+            if (standInDead.Count == 0) return;
+            foreach (Renderer dead in standInDead) standInWay.Remove(dead);
+            standInDead.Clear();
+        }
+
         private const float BesideMinDistance = 0.015f;
 
         internal static void RecordBesideScope(SSAAPropagator ssaa, CommandBuffer command)
@@ -2540,9 +2604,11 @@ namespace ScopeLensEffects
 
         private static void RecordDotBesideScope(SSAAPropagator ssaa, CommandBuffer command)
         {
-            if (besideDisabled || Settings.RedDotBesideScope == null || !Settings.RedDotBesideScope.Value) return;
+            if (besideDisabled) return;
             Camera camera = LensHook.Camera(ssaa);
             if (camera == null || command == null || !Singleton<GameWorld>.Instantiated) return;
+            if (RecordDotBehindClipOn(ssaa, command, camera)) return;
+            if (Settings.RedDotBesideScope == null || !Settings.RedDotBesideScope.Value) return;
             Player player = Singleton<GameWorld>.Instance?.MainPlayer;
             var animation = player != null ? player.ProceduralWeaponAnimation : null;
             if (animation == null || animation.IsAiming) return;
@@ -2585,6 +2651,74 @@ namespace ScopeLensEffects
                 drawingBeside = false;
                 extraBody.Clear();
             }
+        }
+
+        private static ScopePrefabCache clipOnDotCache;
+        private static Renderer clipOnDotGlass;
+        private static bool clipOnDotLogged;
+
+        private static bool RecordDotBehindClipOn(SSAAPropagator ssaa, CommandBuffer command, Camera camera)
+        {
+            ScopePrefabCache cache = CurrentScopeCache();
+            if (cache == null) { clipOnDotLogged = false; return false; }
+            int mode = cache.CurrentModeId;
+            if (mode < 0 || mode >= cache.ModesCount) return false;
+            ScopePrefabCache.ScopeModeInfo info = cache.GetScopeModeInfo(mode);
+            if (info == null || info.OpticSight == null) return false;
+            ScopeData data = info.OpticSight.ScopeData != null ? info.OpticSight.ScopeData : info.OpticSight.GetComponent<ScopeData>();
+            bool digitalMode = data != null && ((data.ThermalVisionData != null && data.ThermalVisionData.ThermalVision) ||
+                                                (data.NightVisionData != null && data.NightVisionData.NightVision));
+            if (!digitalMode) { clipOnDotLogged = false; return false; }
+
+            if (cache != clipOnDotCache || (ReferenceEquals(clipOnDotGlass, null) == false && clipOnDotGlass == null) ||
+                (clipOnDotGlass == null && Time.frameCount % 60 == 0))
+            {
+                clipOnDotCache = cache;
+                clipOnDotGlass = null;
+                Transform root = cache.transform;
+                foreach (CollimatorSight sight in root.GetComponentsInChildren<CollimatorSight>(true))
+                {
+                    if (sight == null) continue;
+                    Transform own = SightRoot(sight.transform);
+
+                    if (own == null || own == root || !own.IsChildOf(root)) continue;
+                    Renderer glass = sight.CollimatorMeshRenderer != null ? sight.CollimatorMeshRenderer : sight.GetComponent<Renderer>();
+                    if (glass == null) continue;
+                    if (clipOnDotGlass == null || (glass.gameObject.activeInHierarchy && !clipOnDotGlass.gameObject.activeInHierarchy)) clipOnDotGlass = glass;
+                }
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{cache.name}' is a night vision / thermal device: red dot / reflex glass in its slots: " +
+                    (clipOnDotGlass != null ? $"'{clipOnDotGlass.name}' on '{ScopeName(clipOnDotGlass)}'" : "none"));
+            }
+            Renderer dot = clipOnDotGlass;
+            if (dot == null || !dot.enabled || !dot.gameObject.activeInHierarchy || IsDigitalDevice(SightRoot(dot.transform), null)) return false;
+            bool skip = Settings.SkipDigitalClipOn != null && Settings.SkipDigitalClipOn.Value;
+            if (!clipOnDotLogged)
+            {
+                clipOnDotLogged = true;
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{cache.name}' night vision / thermal in line in front of '{ScopeName(dot)}': its glass '{dot.name}' " +
+                    (skip ? "left alone (Skip Night Vision / Thermal Clip-Ons on)" : "keeps the red dot effects, aiming or not (Skip Night Vision / Thermal Clip-Ons off)"));
+            }
+            if (skip) return true;
+
+            EnsureMaterial();
+            if (besideMaterial == null) besideMaterial = new Material(material) { name = "Scope Lens Effects (1x beside scope)", hideFlags = HideFlags.HideAndDontSave };
+            Material keep = material;
+            material = besideMaterial;
+            drawingBeside = true;
+            extraBody.Clear();
+            try
+            {
+                command.SetGlobalMatrix(NonJitteredProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
+                reticleGlass = dot;
+                reticleMaterial = null;
+                RecordDot(WindowGlassFor(dot, camera), camera, LensHook.HdrTargets(ssaa), command, true);
+            }
+            finally
+            {
+                material = keep;
+                drawingBeside = false;
+            }
+            return true;
         }
 
         private static Renderer FindBesideGlass(ScopePrefabCache cache, int mode, ScopePrefabCache.ScopeModeInfo info)
@@ -2678,12 +2812,15 @@ namespace ScopeLensEffects
             go.transform.SetParent(cache.transform, false);
             go.AddComponent<MeshFilter>().sharedMesh = source.sharedMesh;
             MeshRenderer renderer = go.AddComponent<MeshRenderer>();
-            renderer.sharedMaterial = null;
+
+            renderer.sharedMaterial = StandInMaterial();
+            renderer.motionVectorGenerationMode = MotionVectorGenerationMode.ForceNoMotion;
             renderer.shadowCastingMode = ShadowCastingMode.Off;
             renderer.receiveShadows = false;
             renderer.forceRenderingOff = true;
             standIns[glass] = renderer;
             standInWay[renderer] = 0;
+            if (!standInHooked) { Camera.onPreCull += StandInPreCull; standInHooked = true; }
 
             scopeKeys[renderer] = ScopeKey(glass);
             FollowGlass(renderer, glass);
@@ -2945,7 +3082,7 @@ namespace ScopeLensEffects
             string path = lens.name;
             int depth = 0;
             for (Transform t = lens.transform.parent; t != null && depth < 5; t = t.parent, depth++) path = t.name + "/" + path;
-            Material shared = lens.sharedMaterial;
+            Material shared = IsStandIn(lens) ? null : lens.sharedMaterial;
             Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{path}' ({(fallback ? "not handed over by the game, found on the current sight mode" : "handed over by the game")}) | " +
                 $"effect {(dotAllowed ? "on" : digitalDevice && skipDigital ? "off (part of a night vision / thermal device)" : "off (no glass disc)")} | " +
                 $"mesh {(mesh != null ? mesh.name : "none")} size {size.x:0.0000} x {size.y:0.0000} x {size.z:0.0000}, half sides {dotHalfU:0.0000} / {dotHalfV:0.0000} | " +
