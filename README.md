@@ -42,7 +42,7 @@ A BepInEx client mod for **SPT 4.1.6**.
 
 - The same effects on red dot and reflex glass (no eye box shadow), drawn inside each sight's own window shape, with their own settings.
 - A light just outside an open reflex glass fades the effects in and out instead of switching them.
-- **Flip magnifiers** (such as the EOTech HHS-1): with the magnifier on and while not aiming, the 1x sight in front keeps its effects (**1x Sight Effect In Magnifier Mode**, on by default). A light behind a magnifier's reticle keeps its ghost.
+- **Flip magnifiers** (such as the EOTech HHS-1) **and standalone magnifiers with a red dot in front** (such as the G33 from [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain) with a red dot in its slot): with the magnifier on and while not aiming, the 1x sight in front keeps its effects (**1x Sight Effect In Magnifier Mode**, on by default), and the magnifier's body hides it where it is in front. Swung aside, the red dot gets its effects as usual. A light behind a magnifier's reticle keeps its ghost, and a red dot's reticle seen through the magnifier makes no ghosts.
 
 **Other**
 
@@ -96,10 +96,10 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 ## Compatibility
 
 - **Works with [FuckTheseOptics](https://github.com/SPT-FuckThisGame/SPT-FuckTheseOptics)**, including its Pixel-locked optics.
-- With Pixel-locked optics on, a few scopes (mostly modded flip magnifiers) show leftovers of FuckTheseOptics' own scope picture: four white squares or a thin flickering ring at the edge of the lens while aiming, and a light arc in the lens after you stop aiming at a strong light. They come from FuckTheseOptics (they also show with Scope Glassplay turned off). Scope Glassplay hides them by itself whenever Pixel-locked optics are on; nothing to set.
-- Sparkles inside the scope picture after aiming at a bright light also come from FuckTheseOptics. They are part of its picture, Scope Glassplay has no way to hide them.
+  With Pixel-locked optics on, a few scopes (mostly modded flip magnifiers) show leftovers of FuckTheseOptics' own scope picture: four white squares or a thin flickering ring at the edge of the lens while aiming, and a light arc in the lens after you stop aiming at a strong light. They come from FuckTheseOptics (they also show with Scope Glassplay turned off). Scope Glassplay hides them by itself whenever Pixel-locked optics are on; nothing to set.
+  Sparkles inside the scope picture after aiming at a bright light also come from FuckTheseOptics. They are part of its picture, Scope Glassplay has no way to hide them.
 
-- **Works with [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)**
+- **Works with [Re-Classic](https://github.com/ReplayDEVYT/CutContent).** With its Alpha Scope Glass on, the glass of a 1x sight is left out of the magnified picture; Scope Glassplay does this by itself, nothing to set.
 
 ## Install
 
