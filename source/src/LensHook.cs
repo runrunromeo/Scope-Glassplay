@@ -46,6 +46,10 @@ namespace ScopeLensEffects
 
         private static bool ftoLensDraw;
         internal static bool FtoLensDraw => ftoLensDraw;
+
+        private static bool reClassicLensDraw;
+        internal static bool ReClassicLensDraw => reClassicLensDraw;
+        internal static bool LensHooked => matched == 1;
         internal static bool CollimatorHooked => collimatorMatched == 1;
         internal static bool StepEndHooked => stepEndMatched == 1;
 
@@ -56,8 +60,10 @@ namespace ScopeLensEffects
             if (target == null || LensMaterialField == null)
                 throw new MissingMemberException("SSAAPropagator.FillCommandBuffer or _opticLensMaterial changed.");
             harmony.Patch(target, transpiler: new HarmonyMethod(typeof(LensHook), nameof(Transpiler)) { priority = Priority.Last });
+
             if (matched != 1)
-                throw new InvalidOperationException($"optic lens draw matched {matched} times (expected 1)");
+                Plugin.Log.LogError($"[ScopeLens] optic lens draw matched {matched} times (expected 1): no scope effects" +
+                                    (collimatorMatched == 1 ? "; red dot effects still on" : ""));
             if (collimatorMatched != 1)
                 Plugin.Log.LogWarning($"[ScopeLens] red dot glass draw matched {collimatorMatched} times (expected 1): no red dot effects");
             if (stepEndMatched != 1)
@@ -76,15 +82,26 @@ namespace ScopeLensEffects
             collimatorMatched = 0;
             stepEndMatched = 0;
             ftoLensDraw = false;
+            reClassicLensDraw = false;
             for (int i = 1; i < code.Count; i++)
             {
-                if (IsFtoLensDraw(code[i]) && code[i - 1].LoadsField(LensMaterialField)) { found = i; matched++; ftoLensDraw = true; continue; }
+                if (IsFtoLensDraw(code[i]))
+                {
+                    int arg = i - 1;
+                    while (arg >= 3 && IsHookCall(code, arg - 2)) arg -= 3;
+                    if (code[arg].LoadsField(LensMaterialField)) { found = i; matched++; ftoLensDraw = true; continue; }
+                }
+                if (i >= 2 && IsReClassicLensDraw(code[i]) && code[i - 1].opcode == OpCodes.Ldarg_0 && code[i - 2].LoadsField(LensMaterialField))
+                {
+                    found = i; matched++; reClassicLensDraw = true; continue;
+                }
                 if ((code[i].opcode != OpCodes.Callvirt && code[i].opcode != OpCodes.Call) || !Equals(code[i].operand, draw)) continue;
                 if (code[i - 1].LoadsField(LensMaterialField)) { found = i; matched++; }
                 else if (CollimatorMaterialField != null && code[i - 1].LoadsField(CollimatorMaterialField)) { collimatorFound = i; collimatorMatched++; }
             }
-            if (matched != 1) return code;
-            CodeInstruction lensCall = code[found];
+            bool lensOk = matched == 1;
+            if (!lensOk) found = -1;
+            CodeInstruction lensCall = lensOk ? code[found] : null;
 
             for (int i = found + 1; i + 1 < code.Count && NightVisionField != null; i++)
             {
@@ -104,7 +121,8 @@ namespace ScopeLensEffects
                 code.InsertRange(stepEnd, new[] { first, new CodeInstruction(OpCodes.Ldarg_1), new CodeInstruction(OpCodes.Call, stepEndHook) });
             }
 
-            var inserts = new List<KeyValuePair<int, MethodInfo>> { new KeyValuePair<int, MethodInfo>(found, hook) };
+            var inserts = new List<KeyValuePair<int, MethodInfo>>();
+            if (lensOk) inserts.Add(new KeyValuePair<int, MethodInfo>(found, hook));
             if (collimatorMatched == 1) inserts.Add(new KeyValuePair<int, MethodInfo>(collimatorFound, collimatorHook));
             foreach (var insert in inserts.OrderByDescending(p => p.Key))
                 code.InsertRange(insert.Key + 1, new[]
@@ -114,7 +132,7 @@ namespace ScopeLensEffects
                     new CodeInstruction(OpCodes.Call, insert.Value),
                 });
 
-            if (ftoLensDraw)
+            if (lensOk && ftoLensDraw)
             {
                 int at = code.IndexOf(lensCall);
                 if (at > 0)
@@ -143,6 +161,15 @@ namespace ScopeLensEffects
                 p[2].ParameterType == typeof(Material);
         }
 
+        private static bool IsReClassicLensDraw(CodeInstruction c)
+        {
+            if (c.opcode != OpCodes.Call || !(c.operand is MethodInfo method) || method.Name != "DrawLensAndGlass" || !method.IsStatic) return false;
+            if (method.ReturnType != typeof(void)) return false;
+            ParameterInfo[] p = method.GetParameters();
+            return p.Length == 4 && p[0].ParameterType == typeof(CommandBuffer) && p[1].ParameterType == typeof(Renderer) &&
+                p[2].ParameterType == typeof(Material) && p[3].ParameterType == typeof(SSAAPropagator);
+        }
+
         private static bool IsHookCall(List<CodeInstruction> code, int k)
         {
             if (k < 0 || k + 2 >= code.Count) return false;
@@ -158,7 +185,8 @@ namespace ScopeLensEffects
             if (instance == null || !Plugin.On || !Settings.RedDotEnabled.Value || LensEffect.Disabled ||
                 LensEffect.RedDotDisabled || LensEffect.UnmarkedRedDotDisabled) return;
 
-            if (Collimator(instance) != null)
+            Renderer held = Collimator(instance);
+            if (held != null && (!LensEffect.IsStaleGlass(held) || LensEffect.DotDrawnThisFrame))
             {
                 if (Lens(instance) != null && !LensEffect.RedDotDisabled && LensEffect.AimingThroughDot(instance))
                 {
@@ -203,11 +231,17 @@ namespace ScopeLensEffects
             try
             {
                 if (Collimator(instance) != null && Settings.RedDotEnabled.Value && !LensEffect.RedDotDisabled &&
-                    LensEffect.AimingThroughDot(instance)) return;
+                    LensEffect.AimingThroughDot(instance))
+                {
+                    return;
+                }
             }
             catch (Exception) { }
 
-            if (FtoCompat.Locked(Lens(instance)) && (FtoCompat.Broken || !FtoCompat.EffectsWhileLocked)) return;
+            if (FtoCompat.Locked(Lens(instance)) && (FtoCompat.Broken || !FtoCompat.EffectsWhileLocked))
+            {
+                return;
+            }
             try
             {
                 LensEffect.Record(instance, external ?? OwnBuffer(instance));

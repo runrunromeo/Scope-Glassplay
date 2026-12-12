@@ -220,6 +220,47 @@ namespace ScopeLensEffects
         private static readonly List<int> glassSubs = new List<int>();
         private const string CollimatorShaderName = "CW FX/Collimator";
 
+        private static readonly Dictionary<Renderer, List<Renderer>> epicPanels = new Dictionary<Renderer, List<Renderer>>();
+
+        private static List<Renderer> EpicReticlePanels(Renderer glass)
+        {
+            if (glass == null) return new List<Renderer>();
+            if (epicPanels.TryGetValue(glass, out List<Renderer> known) && known != null) return known;
+            var found = new List<Renderer>();
+            try
+            {
+                var roots = new List<Transform>();
+                Transform own = SightRoot(glass.transform);
+                if (own != null) roots.Add(own);
+
+                ScopePrefabCache inner = glass.GetComponentInParent<ScopePrefabCache>();
+                Transform above = inner != null ? inner.transform.parent : null;
+                ScopePrefabCache outer = above != null ? above.GetComponentInParent<ScopePrefabCache>() : null;
+                if (outer != null && glass.bounds.size.magnitude < TinyGlass) roots.Add(outer.transform);
+                foreach (Transform root in roots)
+                    foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
+                    {
+                        if (r == glass || found.Contains(r)) continue;
+                        Material m = r.sharedMaterial;
+                        if (m != null && m.shader != null && m.shader.name.IndexOf("Red Dot Sight", StringComparison.OrdinalIgnoreCase) >= 0) found.Add(r);
+                    }
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens][red dot] could not look for Epic reticle panels around '{glass.name}': {error.Message}");
+            }
+            if (epicPanels.Count > 200) epicPanels.Clear();
+            epicPanels[glass] = found;
+            return found;
+        }
+
+        private static bool IsReticleShader(Shader shader)
+        {
+            if (shader == null) return false;
+            string name = shader.name;
+            return name == CollimatorShaderName || name.IndexOf("Red Dot Sight", StringComparison.OrdinalIgnoreCase) >= 0;
+        }
+
         private static void FindGlassReticles(Renderer lens)
         {
             if (lens == glassLens) return;
@@ -237,7 +278,7 @@ namespace ScopeLensEffects
                 Material[] mats = r.sharedMaterials;
                 for (int s = 0; s < mats.Length; s++)
                 {
-                    if (mats[s] == null || mats[s].shader == null || mats[s].shader.name != CollimatorShaderName) continue;
+                    if (mats[s] == null || !IsReticleShader(mats[s].shader)) continue;
                     glassReticles.Add(r);
                     glassSubs.Add(s);
                     names.Add(r.name + (mats.Length > 1 ? "#" + s : ""));
@@ -456,7 +497,7 @@ namespace ScopeLensEffects
             }
             if (!retriceHooked)
             {
-                Camera.onPreCull += RetricePreCull;
+                Camera.onPreRender += RetricePreRender;
                 retriceHooked = true;
             }
             return true;
@@ -569,7 +610,7 @@ namespace ScopeLensEffects
         private static int reticleMaxFinal;
 #pragma warning restore CS0414
 
-        private static void RetricePreCull(Camera camera)
+        private static void RetricePreRender(Camera camera)
         {
             if (camera == null || camera != retriceCamera || retriceBuffer == null) return;
             try
@@ -623,7 +664,7 @@ namespace ScopeLensEffects
 
         private static void ReleaseScopeReticle()
         {
-            if (retriceHooked) { Camera.onPreCull -= RetricePreCull; retriceHooked = false; }
+            if (retriceHooked) { Camera.onPreRender -= RetricePreRender; retriceHooked = false; }
             if (retriceCamera != null && retriceBuffer != null) retriceCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, retriceBuffer);
             retriceCamera = null;
             if (retriceBuffer != null) { retriceBuffer.Release(); retriceBuffer = null; }
@@ -2413,10 +2454,71 @@ namespace ScopeLensEffects
         {
             Camera camera = LensHook.Camera(ssaa);
             Renderer glass = LensHook.Collimator(ssaa);
-            Renderer own = StackedSightGlass(glass);
+
+            bool stale = IsStaleGlass(glass);
+            Renderer own = StackedSightGlass(stale ? null : glass);
+            if (stale && own == null) return;
+            if (own == null && BlankedGlass(glass))
+            {
+                own = SlotGlassInsteadOf(glass);
+                if (own == null) return;
+            }
             reticleGlass = own ?? glass;
             reticleMaterial = own == null ? LensHook.CollimatorMaterial(ssaa) : null;
+            drawPath = LensHook.Lens(ssaa) != null ? "aiming through it while the game holds a scope lens" : "the game's red dot step (glass handed over)";
+            dotDrawnFrame = Time.frameCount;
             RecordDot(WindowGlassFor(own ?? glass, camera), camera, LensHook.HdrTargets(ssaa), command, own != null);
+        }
+
+        private static readonly HashSet<int> notedStale = new HashSet<int>();
+        private static int dotDrawnFrame = -1;
+
+        private static Renderer SlotGlassInsteadOf(Renderer blanked)
+        {
+            ScopePrefabCache cache = CurrentScopeCache();
+            if (cache == null || blanked == null || !blanked.transform.IsChildOf(cache.transform)) return null;
+            int mode = cache.CurrentModeId;
+            ScopePrefabCache.ScopeModeInfo info = mode >= 0 && mode < cache.ModesCount ? cache.GetScopeModeInfo(mode) : null;
+            if (info == null || info.OpticSight != null) return null;
+            return SlotDotGlass(cache, null, mode);
+        }
+
+        internal static bool DotDrawnThisFrame => dotDrawnFrame == Time.frameCount;
+
+        private static Renderer staleChecked;
+        private static int staleCheckedFrame = -1;
+        private static bool staleResult;
+
+        internal static bool IsStaleGlass(Renderer glass)
+        {
+            if (glass == null) return false;
+
+            if (ReferenceEquals(glass, staleChecked) && staleCheckedFrame == Time.frameCount) return staleResult;
+            staleChecked = glass;
+            staleCheckedFrame = Time.frameCount;
+            staleResult = StaleNow(glass);
+            return staleResult;
+        }
+
+        private static bool StaleNow(Renderer glass)
+        {
+            string why = null;
+            if (!glass.gameObject.activeInHierarchy) why = "switched off";
+            else
+            {
+                Transform root = glass.transform.root;
+                if (root != null && root.name == "POOLS") why = "back in the game's item pool";
+            }
+            if (why == null) return false;
+            if (notedStale.Add(glass.GetInstanceID()))
+            {
+                Transform t = glass.transform;
+                string path = t.name;
+                for (int i = 0; i < 5 && t.parent != null; i++) { t = t.parent; path = t.name + "/" + path; }
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] the game still holds red dot glass '{path}', {why}, not on the gun in hand: left alone " +
+                    "(the current sight's own glass, or the red dot in front of a scope, gets the effects instead)");
+            }
+            return true;
         }
 
         private static Renderer reticleGlass;
@@ -2465,34 +2567,11 @@ namespace ScopeLensEffects
             if (glass == null || camera == null || glass.bounds.size.magnitude >= TinyGlass) return glass;
             if (windowGlass.TryGetValue(glass, out Renderer known)) return known != null ? known : glass;
             Renderer best = null;
-            try
+            float bestDistance = float.MaxValue;
+            foreach (Renderer candidate in WindowCandidates(glass))
             {
-                ScopePrefabCache inner = glass.GetComponentInParent<ScopePrefabCache>();
-                Transform above = inner != null ? inner.transform.parent : glass.transform.parent;
-                ScopePrefabCache outer = above != null ? above.GetComponentInParent<ScopePrefabCache>() : null;
-                Transform root = outer != null ? outer.transform : above;
-                float bestDistance = float.MaxValue;
-                if (root != null)
-                {
-                    foreach (MeshRenderer candidate in root.GetComponentsInChildren<MeshRenderer>(false))
-                    {
-                        if (candidate == glass || (inner != null && candidate.transform.IsChildOf(inner.transform))) continue;
-                        string name = candidate.name.ToLowerInvariant();
-                        bool seeThrough = SeeThrough(candidate.sharedMaterial) || ((name.Contains("glass") || name.Contains("lens")) && !name.Contains("housing"));
-                        MeshFilter filter = candidate.GetComponent<MeshFilter>();
-                        if (!seeThrough || filter == null || filter.sharedMesh == null) continue;
-                        Vector3 s = filter.sharedMesh.bounds.size;
-                        float[] sides = { s.x, s.y, s.z };
-                        Array.Sort(sides);
-                        if (sides[0] > 0.25f * sides[1] || candidate.bounds.size.magnitude < 0.008f) continue;
-                        float distance = Vector3.Distance(camera.transform.position, candidate.bounds.center);
-                        if (distance < bestDistance) { bestDistance = distance; best = candidate; }
-                    }
-                }
-            }
-            catch (Exception error)
-            {
-                Plugin.Log.LogWarning($"[ScopeLens][red dot] could not look for the window glass around '{glass.name}': {error.Message}");
+                float distance = Vector3.Distance(camera.transform.position, candidate.bounds.center);
+                if (distance < bestDistance) { bestDistance = distance; best = candidate; }
             }
             windowGlass[glass] = best;
             Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{glass.name}' is a tiny stand-in ({glass.bounds.size.magnitude * 1000f:0.000} mm): " +
@@ -2500,18 +2579,84 @@ namespace ScopeLensEffects
             return best != null ? best : glass;
         }
 
+        private static List<Renderer> WindowCandidates(Renderer glass)
+        {
+            var list = new List<Renderer>();
+            try
+            {
+                ScopePrefabCache inner = glass.GetComponentInParent<ScopePrefabCache>();
+                Transform above = inner != null ? inner.transform.parent : glass.transform.parent;
+                ScopePrefabCache outer = above != null ? above.GetComponentInParent<ScopePrefabCache>() : null;
+                Transform root = outer != null ? outer.transform : above;
+                if (root == null) return list;
+                foreach (MeshRenderer candidate in root.GetComponentsInChildren<MeshRenderer>(false))
+                {
+                    if (candidate == glass || (inner != null && candidate.transform.IsChildOf(inner.transform))) continue;
+                    Material shared = candidate.sharedMaterial;
+                    string name = candidate.name.ToLowerInvariant();
+                    bool seeThrough = SeeThrough(shared) || ((name.Contains("glass") || name.Contains("lens")) && !name.Contains("housing"));
+                    MeshFilter filter = candidate.GetComponent<MeshFilter>();
+                    if (!seeThrough || filter == null || filter.sharedMesh == null) continue;
+                    Vector3 s = filter.sharedMesh.bounds.size;
+                    float[] sides = { s.x, s.y, s.z };
+                    Array.Sort(sides);
+                    if (sides[0] > 0.25f * sides[1] || candidate.bounds.size.magnitude < 0.008f) continue;
+                    list.Add(candidate);
+                }
+            }
+            catch (Exception error)
+            {
+                Plugin.Log.LogWarning($"[ScopeLens][red dot] could not look for the window glass around '{glass.name}': {error.Message}");
+            }
+            return list;
+        }
+
+        private static float WindowHalfSide(Renderer glass)
+        {
+            if (glass == null) return 0f;
+            if (glass.bounds.size.magnitude >= TinyGlass) return HalfSide(glass);
+            float best = 0f;
+            foreach (Renderer candidate in WindowCandidates(glass)) best = Mathf.Max(best, HalfSide(candidate));
+            return best;
+        }
+
         private static readonly HashSet<Renderer> notedDotOverLens = new HashSet<Renderer>();
+        private static readonly HashSet<Renderer> notedDotSeenThrough = new HashSet<Renderer>();
+
+        private static bool SeenThroughLens(Camera camera, Renderer lens, Renderer dot)
+        {
+            Vector3 eye = camera.transform.position, lensAt = MeshCentre(lens);
+            Vector3 ray = MeshCentre(dot) - eye;
+            float length = ray.magnitude;
+            if (length < 1e-4f) return false;
+            ray /= length;
+            float along = Vector3.Dot(lensAt - eye, ray);
+            if (along <= 0f || along >= length) return false;
+            return (lensAt - eye - ray * along).magnitude <= HalfSide(lens);
+        }
 
         internal static bool AimingThroughDot(SSAAPropagator ssaa)
         {
             Camera camera = LensHook.Camera(ssaa);
             Renderer lens = LensHook.Lens(ssaa), dot = LensHook.Collimator(ssaa);
-            if (camera == null || lens == null || dot == null) return false;
+            if (camera == null || lens == null || dot == null || IsStaleGlass(dot)) return false;
             Vector3 d = camera.WorldToViewportPoint(dot.bounds.center), l = camera.WorldToViewportPoint(lens.bounds.center);
             if (d.z <= 0f) return false;
             float dotOff = new Vector2(d.x - 0.5f, d.y - 0.5f).magnitude;
             float lensOff = l.z > 0f ? new Vector2(l.x - 0.5f, l.y - 0.5f).magnitude : float.MaxValue;
             bool through = dotOff < 0.15f && dotOff < lensOff;
+
+            bool otherSight = through && SightRoot(dot.transform) != SightRoot(lens.transform);
+            float axisOff = otherSight ? OffLensAxis(lens, MeshCentre(dot)) : float.MaxValue;
+            bool onAxis = otherSight && axisOff <= Mathf.Max(HalfSide(dot), 0.012f);
+            if (otherSight && (onAxis || SeenThroughLens(camera, lens, dot)))
+            {
+                if (notedDotSeenThrough.Add(dot))
+                    Plugin.Log.LogInfo($"[ScopeLens][red dot] red dot glass '{dot.name}' on '{ScopeName(dot)}' sits in line in front of the scope lens '{lens.name}' " +
+                        (onAxis ? $"({axisOff * 1000f:0.0} mm off its axis)" : "(the eye looks at it through the lens)") +
+                        ": scope effects drawn, the red dot glass left to the scope");
+                return false;
+            }
             if (through && notedDotOverLens.Add(dot))
                 Plugin.Log.LogInfo($"[ScopeLens][red dot] aiming through '{dot.name}' on '{ScopeName(dot)}' while the game holds the scope lens '{lens.name}': " +
                     "red dot effects drawn, scope effect skipped");
@@ -2524,10 +2669,12 @@ namespace ScopeLensEffects
             Renderer glass = FindCurrentGlass();
             if (camera == null) return;
             if (glass == null) { RecordBesideScope(ssaa, command); return; }
+            if (BlankedGlass(glass)) return;
 
             command.SetGlobalMatrix(NonJitteredProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
             reticleGlass = glass;
             reticleMaterial = null;
+            drawPath = "not handed over, the glass of the current sight mode";
             RecordDot(WindowGlassFor(glass, camera), camera, LensHook.HdrTargets(ssaa), command, true);
         }
 
@@ -2625,9 +2772,12 @@ namespace ScopeLensEffects
                 besideGlass = FindBesideGlass(cache, mode, info);
             }
             Renderer glass = besideGlass;
-            if (glass == null) return;
+            if (glass == null || BlankedGlass(glass)) return;
             bool shown = glass.enabled && glass.gameObject.activeInHierarchy;
-            Renderer drawn = shown ? glass : StandIn(glass, cache);
+
+            if (!shown && SightRoot(glass.transform) != cache.transform) return;
+
+            Renderer drawn = shown ? WindowGlassFor(glass, camera) : StandIn(glass, cache);
             if (drawn == null) return;
 
             EnsureMaterial();
@@ -2637,6 +2787,7 @@ namespace ScopeLensEffects
             drawingBeside = true;
             extraBody.Clear();
             extraBody.AddRange(besideLenses);
+            drawPath = "9. Red Dot / Reflex / 1x Sight Effect In Magnifier Mode (not aiming)";
             try
             {
                 command.SetGlobalMatrix(NonJitteredProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
@@ -2711,7 +2862,9 @@ namespace ScopeLensEffects
                 command.SetGlobalMatrix(NonJitteredProjId, GL.GetGPUProjectionMatrix(camera.nonJitteredProjectionMatrix, true));
                 reticleGlass = dot;
                 reticleMaterial = null;
-                RecordDot(WindowGlassFor(dot, camera), camera, LensHook.HdrTargets(ssaa), command, true);
+                drawPath = "behind a night vision / thermal clip-on";
+                if (!BlankedGlass(dot))
+                    RecordDot(WindowGlassFor(dot, camera), camera, LensHook.HdrTargets(ssaa), command, true);
             }
             finally
             {
@@ -2731,6 +2884,8 @@ namespace ScopeLensEffects
                     if ((n.Contains("lens") || n.Contains("linza") || n.Contains("glass")) &&
                         !n.Contains("housing") && !n.Contains("cover") && !n.Contains("cap")) besideLenses.Add(r);
                 }
+            Renderer slotDot = SlotDotGlass(cache, info.OpticSight != null ? info.OpticSight.LensRenderer : null, mode);
+            if (slotDot != null) return slotDot;
             Renderer found = null;
             int foundMode = -1;
             for (int m = 0; m < cache.ModesCount && found == null; m++)
@@ -2772,6 +2927,124 @@ namespace ScopeLensEffects
             MeshFilter filter = r.GetComponent<MeshFilter>();
             Vector3 local = filter != null && filter.sharedMesh != null ? filter.sharedMesh.bounds.center : Vector3.zero;
             return r.transform.TransformPoint(local);
+        }
+
+        private static readonly HashSet<string> notedSlotDot = new HashSet<string>();
+
+        private static Renderer SlotDotGlass(ScopePrefabCache cache, Renderer lens, int mode)
+        {
+            Transform root = cache.transform;
+            Renderer best = null;
+            float bestOff = float.MaxValue;
+            foreach (CollimatorSight sight in root.GetComponentsInChildren<CollimatorSight>(true))
+            {
+                if (sight == null) continue;
+                Transform own = SightRoot(sight.transform);
+
+                if (own == null || own == root || !own.IsChildOf(root) || IsDigitalDevice(own, null)) continue;
+                Renderer glass = sight.CollimatorMeshRenderer != null ? sight.CollimatorMeshRenderer : sight.GetComponent<Renderer>();
+
+                if (glass == null || !glass.gameObject.activeInHierarchy) continue;
+                float off = lens != null ? OffLensAxis(lens, MeshCentre(glass)) : 0f;
+
+                float reach = Mathf.Max(WindowHalfSide(glass), 0.012f);
+                bool inLine = lens == null || off <= reach;
+                if (notedSlotDot.Add($"{cache.name}|{mode}|{own.name}|{glass.name}|{inLine}"))
+                    Plugin.Log.LogInfo($"[ScopeLens][red dot] '{cache.name}' mode {mode}: red dot sight '{own.name}' hangs in its slot, glass '{glass.name}'" +
+                        (lens == null ? ": this mode has no scope lens, its glass is the one aimed through"
+                            : $", {off * 1000f:0.0} mm off the axis of the scope lens '{lens.name}' (its glass reaches {reach * 1000f:0.0} mm): " +
+                              (inLine ? "in front of the scope, it gets the red dot effects while not aiming (9. Red Dot / Reflex / 1x Sight Effect In Magnifier Mode)"
+                                      : "not in line with the scope, left alone")));
+                if (!inLine || off >= bestOff) continue;
+                bestOff = off;
+                best = glass;
+            }
+            return best;
+        }
+
+        private static float OffLensAxis(Renderer lens, Vector3 point)
+        {
+            MeshFilter filter = lens.GetComponent<MeshFilter>();
+            if (filter == null || filter.sharedMesh == null) return float.MaxValue;
+            Vector3 size = filter.sharedMesh.bounds.size;
+            Vector3 local = size.x <= size.y && size.x <= size.z ? Vector3.right : size.y <= size.z ? Vector3.up : Vector3.forward;
+            Vector3 axis = lens.transform.TransformDirection(local).normalized;
+            Vector3 d = point - MeshCentre(lens);
+            return (d - axis * Vector3.Dot(d, axis)).magnitude;
+        }
+
+        private static float HalfSide(Renderer glass)
+        {
+            MeshFilter filter = glass.GetComponent<MeshFilter>();
+            if (filter == null || filter.sharedMesh == null) return 0f;
+            Vector3 e = Vector3.Scale(filter.sharedMesh.bounds.extents, glass.transform.lossyScale);
+            return Mathf.Max(Mathf.Abs(e.x), Mathf.Abs(e.y), Mathf.Abs(e.z));
+        }
+
+        private static string drawPath = "?";
+        private static readonly Dictionary<Renderer, BodyPart[]> hostCovers = new Dictionary<Renderer, BodyPart[]>();
+        private static readonly Dictionary<Renderer, BodyPart[]> withHost = new Dictionary<Renderer, BodyPart[]>();
+        private static readonly HashSet<string> notedHostPath = new HashSet<string>();
+
+        private static BodyPart[] WithHost(BodyPart[] body, Renderer glass)
+        {
+            BodyPart[] host = HostCover(glass, out string hostName);
+            if (host == null || host.Length == 0) return body;
+            bool aiming = Singleton<GameWorld>.Instantiated && Singleton<GameWorld>.Instance.MainPlayer?.ProceduralWeaponAnimation != null &&
+                          Singleton<GameWorld>.Instance.MainPlayer.ProceduralWeaponAnimation.IsAiming;
+            if (notedHostPath.Add($"{glass.GetInstanceID()}|{drawPath}|{aiming}"))
+                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{glass.name}' on '{ScopeName(glass)}' drawn by: {drawPath}, {(aiming ? "aiming" : "not aiming")}; " +
+                    $"'{hostName}' it hangs in covers it ({host.Length} parts)");
+            if (withHost.TryGetValue(glass, out BodyPart[] both) && both != null && both.Length == body.Length + host.Length) return both;
+            if (withHost.Count > 200) withHost.Clear();
+            both = body.Concat(host).ToArray();
+            withHost[glass] = both;
+            return both;
+        }
+
+        private static Transform TopSlotSight(Transform part, Transform host)
+        {
+            Transform own = SightRoot(part);
+            while (own != null && own.parent != null)
+            {
+                Transform up = SightRoot(own.parent);
+                if (up == null || up == host || !up.IsChildOf(host)) break;
+                own = up;
+            }
+            return own;
+        }
+
+        private static BodyPart[] HostCover(Renderer glass, out string hostName)
+        {
+            hostName = null;
+            ScopePrefabCache cache = CurrentScopeCache();
+            if (cache == null || glass == null) return null;
+            Transform root = cache.transform, own = TopSlotSight(glass.transform, root);
+            if (own == null || own == root || !own.IsChildOf(root)) return null;
+            hostName = cache.name;
+            if (hostCovers.TryGetValue(glass, out BodyPart[] known) && known != null) return known;
+            var parts = new List<BodyPart>(SolidParts(root, glass, own, out _, out _));
+            int solid = parts.Count;
+            var lenses = new List<string>();
+            foreach (MeshRenderer r in root.GetComponentsInChildren<MeshRenderer>(true))
+            {
+                if (r.transform.IsChildOf(own)) continue;
+                string n = r.name.ToLowerInvariant();
+                if (!(n.Contains("lens") || n.Contains("linza") || n.Contains("glass")) || n.Contains("housing") || n.Contains("cover") || n.Contains("cap")) continue;
+                Material shared = r.sharedMaterial;
+                if (shared != null && shared.shader != null && shared.shader.name.IndexOf("Collimator", StringComparison.OrdinalIgnoreCase) >= 0) continue;
+                MeshFilter filter = r.GetComponent<MeshFilter>();
+                int subMeshes = filter != null && filter.sharedMesh != null ? filter.sharedMesh.subMeshCount : r.sharedMaterials.Length;
+                parts.Add(new BodyPart { Part = r, SubMeshes = Enumerable.Range(0, subMeshes).ToArray() });
+                lenses.Add(r.name);
+            }
+            known = parts.ToArray();
+            if (hostCovers.Count > 200) hostCovers.Clear();
+            hostCovers[glass] = known;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] red dot glass '{glass.name}' on '{own.name}' hangs in a slot of the sight you hold, '{cache.name}': " +
+                $"its {solid} solid parts ({string.Join(", ", known.Take(Math.Min(solid, 10)).Select(p => p.Part.name).ToArray())}) and {lenses.Count} lenses " +
+                $"({string.Join(", ", lenses.ToArray())}) hide the glass where they are nearer the eye");
+            return known;
         }
 
         private static Renderer StandIn(Renderer glass, ScopePrefabCache cache)
@@ -2836,9 +3109,18 @@ namespace ScopeLensEffects
             t.localScale = new Vector3(Mathf.Abs(p.x) > 1e-6f ? s.x / p.x : s.x, Mathf.Abs(p.y) > 1e-6f ? s.y / p.y : s.y, Mathf.Abs(p.z) > 1e-6f ? s.z / p.z : s.z);
         }
 
+        private static readonly HashSet<string> notedBlankedGlass = new HashSet<string>();
+        private static readonly Dictionary<Renderer, CollimatorSight> glassSights = new Dictionary<Renderer, CollimatorSight>();
+
+        private static bool BlankedGlass(Renderer glass)
+        {
+            return false;
+        }
+
         private static void RecordDot(Renderer lens, Camera camera, RenderTexture[] targets, CommandBuffer command, bool fallback)
         {
             if (command == null || lens == null || camera == null || targets == null || targets.Length == 0) return;
+            if (BlankedGlass(lens)) return;
             RenderTexture target = targets[0];
             if (target == null) return;
             if (target.antiAliasing > 1 || SystemInfo.copyTextureSupport == CopyTextureSupport.None) return;
@@ -2846,6 +3128,8 @@ namespace ScopeLensEffects
             EnsureMaterial();
             EnsureCopy(target);
             BodyPart[] body = Body(lens);
+
+            BodyPart[] cover = WithHost(body, lens);
 
             material.SetTexture(CopyId, copy);
             material.SetVector(CenterId, dotCenter);
@@ -2877,7 +3161,7 @@ namespace ScopeLensEffects
             bool live = false, liveRound = false;
             parallaxBound = false;
             if (Settings.RedDotLiveFrame.Value && shapes.TryGetValue(lens, out float[] whole) && whole != null)
-                live = RecordLiveFrame(command, lens, camera, body, whole, out liveRound);
+                live = RecordLiveFrame(command, lens, camera, cover, whole, out liveRound);
 
             material.SetVector(ShapeInfoId, new Vector4(shape != null ? 1f : 0f, live ? 1f : 0f, live && liveRound ? 1f : 0f, DotSizeFor(lens)));
 
@@ -2906,16 +3190,27 @@ namespace ScopeLensEffects
                 command.SetRenderTarget(new RenderTargetIdentifier(ReticleId));
                 command.ClearRenderTarget(false, true, Color.clear);
                 command.DrawRenderer(reticleGlass, reticleDraw);
+
+                List<Renderer> panels = EpicReticlePanels(reticleGlass);
+                int drawnPanels = 0;
+                foreach (Renderer panel in panels)
+                {
+                    if (panel == null || panel == reticleGlass || !panel.enabled || !panel.gameObject.activeInHierarchy) continue;
+                    Material[] mats = panel.sharedMaterials;
+                    for (int s = 0; s < mats.Length; s++)
+                        if (mats[s] != null && IsReticleShader(mats[s].shader)) { command.DrawRenderer(panel, mats[s], s, -1); drawnPanels++; }
+                }
                 command.SetGlobalTexture(ReticleId, new RenderTargetIdentifier(ReticleId));
                 if (notedReticle.Add(reticleGlass))
                     Plugin.Log.LogInfo($"[ScopeLens][red dot] reticle of '{reticleGlass.name}' (material '{reticleDraw.name}', shader '{(reticleDraw.shader != null ? reticleDraw.shader.name : "none")}') " +
+                        (panels.Count > 0 ? $"and its sight's {panels.Count} reticle panel(s) ({string.Join(", ", panels.Select(p => p.name + " '" + (p.sharedMaterial != null ? p.sharedMaterial.name : "none") + "'").ToArray())}; {drawnPanels} drawn now) " : "") +
                         $"left out of the effects' light ({(1f - reticleKept) * 100f:0} %)");
             }
             material.SetVector(ReticleInfoId, new Vector4(1f - reticleKept, reticle ? 1f : 0f, 0f, 0f));
             command.GetTemporaryRT(DotDepthId, target.width, target.height, 24, FilterMode.Point, RenderTextureFormat.Depth);
             command.SetRenderTarget(new RenderTargetIdentifier(target), new RenderTargetIdentifier(DotDepthId));
             command.ClearRenderTarget(true, false, Color.clear);
-            DrawBody(command, body, BodyDepthPass);
+            DrawBody(command, cover, BodyDepthPass);
             if (live && parallaxBound) RecordVisibleEdge(command, lens, target);
 
             command.SetGlobalFloat(DotWideId, drawWide);
@@ -2984,6 +3279,16 @@ namespace ScopeLensEffects
                 }
             }
             Transform root = owner != null ? owner.transform : glass.transform.parent != null ? glass.transform.parent : glass.transform;
+            BodyPart[] list = SolidParts(root, glass, null, out int skipped, out int skippedLayers);
+            bodies[glass] = list;
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] body of '{root.name}' around '{glass.name}': {list.Length} parts hide the glass under them " +
+                $"({string.Join(", ", list.Take(12).Select(p => p.Part.name + (p.SubMeshes.Length > 1 ? $" x{p.SubMeshes.Length}" : "")))}{(list.Length > 12 ? ", ..." : "")}); " +
+                $"{skipped} parts and {skippedLayers} see-through layers left out (glass, see-through, low detail)");
+            return list;
+        }
+
+        private static BodyPart[] SolidParts(Transform root, Renderer glass, Transform skip, out int skipped, out int skippedLayers)
+        {
             var lowDetail = new HashSet<Renderer>();
             foreach (LODGroup group in root.GetComponentsInChildren<LODGroup>(true))
             {
@@ -2994,10 +3299,11 @@ namespace ScopeLensEffects
                     foreach (Renderer r in lods[0].renderers) if (r != null) lowDetail.Remove(r);
             }
             var keep = new List<BodyPart>();
-            int skipped = 0, skippedLayers = 0;
+            skipped = 0;
+            skippedLayers = 0;
             foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
             {
-                if (r == glass || !(r is MeshRenderer) || lowDetail.Contains(r)) { skipped++; continue; }
+                if (r == glass || !(r is MeshRenderer) || lowDetail.Contains(r) || (skip != null && r.transform.IsChildOf(skip))) { skipped++; continue; }
 
                 string partName = r.name.ToLowerInvariant();
                 if (partName.Contains("lens") || partName.Contains("glass") || partName.Contains("linza"))
@@ -3016,12 +3322,7 @@ namespace ScopeLensEffects
                 if (solid.Count == 0) { skipped++; continue; }
                 keep.Add(new BodyPart { Part = r, SubMeshes = solid.ToArray() });
             }
-            BodyPart[] list = keep.ToArray();
-            bodies[glass] = list;
-            Plugin.Log.LogInfo($"[ScopeLens][red dot] body of '{root.name}' around '{glass.name}': {list.Length} parts hide the glass under them " +
-                $"({string.Join(", ", list.Take(12).Select(p => p.Part.name + (p.SubMeshes.Length > 1 ? $" x{p.SubMeshes.Length}" : "")))}{(list.Length > 12 ? ", ..." : "")}); " +
-                $"{skipped} parts and {skippedLayers} see-through layers left out (glass, see-through, low detail)");
-            return list;
+            return keep.ToArray();
         }
 
         private static bool HasSolidMesh(Transform root, Renderer glass)
@@ -3223,7 +3524,16 @@ namespace ScopeLensEffects
                     ? info.CollimatorSight.CollimatorMeshRenderer
                     : info.CollimatorSight.GetComponent<Renderer>();
                 how = "marked as a red dot, but the game did not hand it over (mode changed after aiming started?)";
+
+                Renderer slot = BlankedGlass(fallbackGlass) ? SlotDotGlass(cache, null, mode) : null;
+                if (slot != null)
+                {
+                    fallbackGlass = slot;
+                    how += $"; its own glass is blanked out, red dot sight '{ScopeName(slot)}' hangs in its slot and is used instead";
+                }
             }
+            else if ((fallbackGlass = SlotDotGlass(cache, null, mode)) != null)
+                how = $"not marked as a red dot by the game; red dot sight '{ScopeName(fallbackGlass)}' hangs in its slot, its glass comes first";
             else
             {
                 GameObject root = info.ModeGameObject != null ? info.ModeGameObject : cache.gameObject;

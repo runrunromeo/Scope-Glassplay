@@ -12,7 +12,7 @@ namespace ScopeLensEffects
     {
         public const string Guid = "com.runrunromeo.scopeglassplay";
         public const string Name = "Scope Glassplay";
-        public const string Version = "1.2.1";
+        public const string Version = "1.2.2";
         internal const string DevGuid = "scopeglassplay.dev.spt416";
 
         internal static ManualLogSource Log;
@@ -58,7 +58,10 @@ namespace ScopeLensEffects
             try
             {
                 LensHook.Install(harmony);
-                Log.LogInfo("[ScopeLens] hooked after the optic lens draw" + (LensHook.FtoLensDraw ? " (FuckTheseOptics' lens draw)" : "") + (LensHook.CollimatorHooked ? " and after the red dot glass draw" : "") + (LensHook.StepEndHooked ? " and at the end of the optic step" : ""));            }
+                Log.LogInfo("[ScopeLens] hooked " + (LensHook.LensHooked ? "after the optic lens draw" + (LensHook.FtoLensDraw ? " (FuckTheseOptics' lens draw)" : "") +
+                    (LensHook.ReClassicLensDraw ? " (Re-Classic's lens and scope glass draw)" : "") : "NOT after the optic lens draw (no scope effects)") +
+                    (LensHook.CollimatorHooked ? " and after the red dot glass draw" : "") + (LensHook.StepEndHooked ? " and at the end of the optic step" : ""));
+            }
             catch (Exception error)
             {
                 Log.LogError("[ScopeLens] not active, the optic lens draw could not be hooked: " + error.Message);
@@ -67,6 +70,7 @@ namespace ScopeLensEffects
 
         private void Update()
         {
+            ReClassicCompat.TryInstall(harmony);
             LensEffect.WatchRaid();
             LensEffect.PrepareTargets();
         }
