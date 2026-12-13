@@ -10,8 +10,9 @@ namespace ScopeLensEffects
     internal static class ReClassicCompat
     {
         private const string ScopesType = "mizmii.ReClassic.Patches.Scopes";
+        private const string ReClassicGuid = "com.mizmii.reclassic";
         private static bool installed, gaveUp;
-        private static float firstTry = -1f;
+        private static float firstTry = -1f, nextTry;
         private static readonly Dictionary<List<KeyValuePair<Renderer, int>>, List<KeyValuePair<Renderer, int>>> filtered =
             new Dictionary<List<KeyValuePair<Renderer, int>>, List<KeyValuePair<Renderer, int>>>();
         private static readonly HashSet<string> noted = new HashSet<string>();
@@ -21,11 +22,33 @@ namespace ScopeLensEffects
         internal static void TryInstall(Harmony harmony)
         {
             if (installed || gaveUp) return;
-            if (firstTry < 0f) firstTry = Time.realtimeSinceStartup;
-            Type scopes = AccessTools.TypeByName(ScopesType);
+            float now = Time.realtimeSinceStartup;
+            if (firstTry < 0f) firstTry = now;
+            if (now < nextTry) return;
+            nextTry = now + 1f;
+            Type scopes = null;
+            try
+            {
+                if (!BepInEx.Bootstrap.Chainloader.PluginInfos.TryGetValue(ReClassicGuid, out BepInEx.PluginInfo info))
+                {
+                    gaveUp = true;
+                    return;
+                }
+                if (info.Instance != null) scopes = info.Instance.GetType().Assembly.GetType(ScopesType, false);
+            }
+            catch (Exception error)
+            {
+                gaveUp = true;
+                Plugin.Log.LogWarning("[ScopeLens][Re-Classic] could not look it up: " + error.Message);
+                return;
+            }
             if (scopes == null)
             {
-                if (Time.realtimeSinceStartup - firstTry > 60f) gaveUp = true;
+                if (now - firstTry > 60f)
+                {
+                    gaveUp = true;
+                    Plugin.Log.LogInfo("[ScopeLens][Re-Classic] installed, but its scope glass list was not found: its glass shine is left as it is");
+                }
                 return;
             }
             installed = true;

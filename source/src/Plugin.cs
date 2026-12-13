@@ -12,7 +12,7 @@ namespace ScopeLensEffects
     {
         public const string Guid = "com.runrunromeo.scopeglassplay";
         public const string Name = "Scope Glassplay";
-        public const string Version = "1.2.2";
+        public const string Version = "1.2.3";
         internal const string DevGuid = "scopeglassplay.dev.spt416";
 
         internal static ManualLogSource Log;

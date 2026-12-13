@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq.Expressions;
 using System.Reflection;
 using BepInEx.Configuration;
 
@@ -300,11 +301,51 @@ namespace ScopeLensEffects
             }
         }
 
+        private static FieldInfo[] swapFields;
+        private static object[] swapScope, swapDot;
+        private static Action<object>[] swapSetters;
+
+        private static void BuildSwap()
+        {
+            swapFields = new FieldInfo[scopeEntries.Count];
+            swapScope = new object[swapFields.Length];
+            swapDot = new object[swapFields.Length];
+            swapSetters = new Action<object>[swapFields.Length];
+            int i = 0;
+            foreach (var pair in scopeEntries)
+            {
+                swapFields[i] = pair.Key;
+                swapScope[i] = pair.Value;
+                swapDot[i] = dotEntries[pair.Key];
+                swapSetters[i] = Setter(pair.Key);
+                i++;
+            }
+        }
+
+        private static Action<object> Setter(FieldInfo field)
+        {
+            try
+            {
+                ParameterExpression value = Expression.Parameter(typeof(object), "value");
+                Action<object> set = Expression.Lambda<Action<object>>(
+                    Expression.Block(typeof(void), Expression.Assign(Expression.Field(null, field), Expression.Convert(value, field.FieldType))), value).Compile();
+                set(field.GetValue(null));
+                return set;
+            }
+            catch (Exception) { return null; }
+        }
+
         internal static void UseRedDot(bool on)
         {
             if (on == RedDotActive) return;
             RedDotActive = on;
-            foreach (var pair in on ? dotEntries : scopeEntries) pair.Key.SetValue(null, pair.Value);
+            if (swapFields == null) BuildSwap();
+            object[] values = on ? swapDot : swapScope;
+            for (int i = 0; i < swapFields.Length; i++)
+            {
+                if (swapSetters[i] != null) swapSetters[i](values[i]);
+                else swapFields[i].SetValue(null, values[i]);
+            }
         }
 
         private static ConfigDescription Describe(string text, int order, AcceptableValueBase range = null)

@@ -25,6 +25,9 @@ namespace ScopeLensEffects
         private static readonly int LightMaxSizeId = Shader.PropertyToID("_LightMaxSize");
         private static readonly RenderTexture[] lightMax = new RenderTexture[3];
 
+        private static readonly System.Action<AsyncGPUReadbackRequest>[] lightReadbackDone =
+            { request => OnLightReadback(request, 0), request => OnLightReadback(request, 1) };
+
         private static float LightFadeFor(int slot, CommandBuffer command, RenderTargetIdentifier depthId)
         {
             bool test = Settings.SkipLightsWhenDark != null && Settings.SkipLightsWhenDark.Value;
@@ -47,7 +50,6 @@ namespace ScopeLensEffects
                 lightWaiting[slot]++;
                 lightAskedAt[slot] = now;
                 lightAsked++;
-                int which = slot;
                 Texture source = bright;
                 int width = bright.width, height = bright.height;
                 for (int i = 0; i < lightMax.Length; i++)
@@ -64,7 +66,7 @@ namespace ScopeLensEffects
                     height = h;
                 }
                 command.SetRenderTarget(new RenderTargetIdentifier(bright), depthId);
-                command.RequestAsyncReadback(lightMax[lightMax.Length - 1], 0, TextureFormat.RGBAFloat, request => OnLightReadback(request, which));
+                command.RequestAsyncReadback(lightMax[lightMax.Length - 1], 0, TextureFormat.RGBAFloat, lightReadbackDone[slot]);
             }
             if (lightFadeFrame[slot] != Time.frameCount)
             {

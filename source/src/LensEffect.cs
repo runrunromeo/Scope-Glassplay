@@ -202,6 +202,7 @@ namespace ScopeLensEffects
         private static RenderTexture scopeReticle;
         private static int scopeReticleFrame = -100, scopeRecordFrame = -100;
         private static float nextRetriceSearch;
+        private static int retriceSceneSearches;
         private static bool retriceHooked, scopeReticleDisabled;
         private static readonly int RetriceScaleId = Shader.PropertyToID("_Scale");
         private static readonly int RetriceProjId = Shader.PropertyToID("_NonJitteredProj");
@@ -385,7 +386,7 @@ namespace ScopeLensEffects
         private static Vector4 FtoClipFor(Renderer lens, Camera camera, RenderTexture target)
         {
             if (!FtoCompat.LockedThisFrame) return Vector4.zero;
-            if (!FtoCompat.TryPictureDisc(out float radiusInternal, out float internalWidth, out string why) || internalWidth < 1f)
+            if (!FtoCompat.TryPictureDisc(out float radiusInternal, out float internalWidth) || internalWidth < 1f)
             {
                 return Vector4.zero;
             }
@@ -481,7 +482,12 @@ namespace ScopeLensEffects
                     var found = camera.GetComponent<EFT.CameraControl.OpticRetrice>();
                     if (found != null) { retrice = found; break; }
                 }
-                if (retrice == null) retrice = Object.FindObjectOfType<EFT.CameraControl.OpticRetrice>();
+
+                if (retrice == null && retriceSceneSearches < 3)
+                {
+                    retriceSceneSearches++;
+                    retrice = Object.FindObjectOfType<EFT.CameraControl.OpticRetrice>();
+                }
             }
             if (retrice == null) return false;
             Camera scopeCamera = LensHook.RetriceCamera(retrice);
@@ -508,13 +514,13 @@ namespace ScopeLensEffects
         private const int FtoReticlePass = 38;
 
         private static readonly int FtoModeId = Shader.PropertyToID("_SgFtoMode");
-        private static readonly HashSet<string> notedFtoSource = new HashSet<string>();
+        private static readonly HashSet<long> notedFtoSource = new HashSet<long>();
 
         private static bool RecordFtoReticle(CommandBuffer command, Renderer lens, RenderTexture target)
         {
-            if (!FtoCompat.TryReticle(out Vector4 s0, out Vector4 frame, out Vector4 parameters, out Texture reticleBase, out string why))
+            if (!FtoCompat.TryReticle(out Vector4 s0, out Vector4 frame, out Vector4 parameters, out Texture reticleBase))
             {
-                NoteFtoSource(lens, "none", "no reticle light taken out: " + why);
+                if (FtoSourceNew(lens, FtoSourceNone)) NoteFtoSource(lens, "no reticle light taken out: " + FtoCompat.ReticleWhy());
                 return false;
             }
             bool own = false;
@@ -527,9 +533,10 @@ namespace ScopeLensEffects
                     Mathf.Abs(scopeReticle.width - parameters.x) < 0.5f && Mathf.Abs(scopeReticle.height - parameters.x) < 0.5f;
                 if (!fresh)
                 {
-                    NoteFtoSource(lens, "none-own", "no separate reticle this frame (" + why + "; our own reticle picture " +
-                        (scopeReticle == null ? "not drawn yet" : scopeReticle.width + "x" + scopeReticle.height + ", " + (Time.frameCount - scopeReticleFrame) + " frames old") +
-                        ", FTO picture " + parameters.x.ToString("0") + " px): only the lens's own lit marks taken out");
+                    if (FtoSourceNew(lens, FtoSourceNoneOwn))
+                        NoteFtoSource(lens, "no separate reticle this frame (" + FtoCompat.ReticleWhy() + "; our own reticle picture " +
+                            (scopeReticle == null ? "not drawn yet" : scopeReticle.width + "x" + scopeReticle.height + ", " + (Time.frameCount - scopeReticleFrame) + " frames old") +
+                            ", FTO picture " + parameters.x.ToString("0") + " px): only the lens's own lit marks taken out");
                 }
                 else
                 {
@@ -569,18 +576,21 @@ namespace ScopeLensEffects
                     "lights under the marks are not read without them");
             RecordReticleMax(command, lens, target, marksOnly ? 2 : 1);
             if (source == null) return true;
-            NoteFtoSource(lens, own ? "own" : "fto", (own ? "reticle light from our own reticle picture laid like FuckTheseOptics' picture (" + why + ")"
-                    : "reticle light from FuckTheseOptics' reticle target") +
-                $" ({(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value)) * 100f:0} %; source {source.width}x{source.height}, " +
-                $"picture {parameters.x:0} px at ({s0.z:0}, {s0.w:0}) of {frame.z:0}x{frame.w:0} internal px, fade {parameters.z:0.00})");
+            if (FtoSourceNew(lens, own ? FtoSourceOwn : FtoSourceFto))
+                NoteFtoSource(lens, (own ? "reticle light from our own reticle picture laid like FuckTheseOptics' picture (" + FtoCompat.ReticleWhy() + ")"
+                        : "reticle light from FuckTheseOptics' reticle target") +
+                    $" ({(1f - Mathf.Clamp01(Settings.ScopeReticleLight.Value)) * 100f:0} %; source {source.width}x{source.height}, " +
+                    $"picture {parameters.x:0} px at ({s0.z:0}, {s0.w:0}) of {frame.z:0}x{frame.w:0} internal px, fade {parameters.z:0.00})");
             return true;
         }
 
-        private static void NoteFtoSource(Renderer lens, string kind, string text)
-        {
-            if (notedFtoSource.Count > 40 || !notedFtoSource.Add(lens.GetInstanceID() + kind)) return;
+        private const int FtoSourceNone = 0, FtoSourceNoneOwn = 1, FtoSourceOwn = 2, FtoSourceFto = 3;
+
+        private static bool FtoSourceNew(Renderer lens, int kind) =>
+            notedFtoSource.Count <= 40 && notedFtoSource.Add((long)lens.GetInstanceID() * 4 + kind);
+
+        private static void NoteFtoSource(Renderer lens, string text) =>
             Plugin.Log.LogInfo($"[ScopeLens] lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: {text}");
-        }
 
         private static void RecordReticleMax(CommandBuffer command, Renderer lens, RenderTexture target, int reach = 1)
         {
@@ -672,9 +682,18 @@ namespace ScopeLensEffects
             retrice = null;
         }
 
+        private static void DrawLensPass(CommandBuffer command, Renderer lens, int pass)
+        {
+            command.DrawRenderer(lens, material, 0, pass);
+        }
+
+        private static readonly int PowFromAlphaId = Shader.PropertyToID("_SgPowFromAlpha");
+
         private static void RecordChain(CommandBuffer command, Renderer lens, Camera camera, RenderTexture target,
             RenderTargetIdentifier depthId, RenderTexture depthTexture)
         {
+            const bool oldWay = false;
+
             const bool mips = true, maps = true;
 
             RecordFar(command, lens, camera, target);
@@ -682,7 +701,7 @@ namespace ScopeLensEffects
             command.SetGlobalVector(SteadyId, Vector4.zero);
             command.SetRenderTarget(new RenderTargetIdentifier(bright), depthId);
             command.ClearRenderTarget(false, true, Color.clear);
-            command.DrawRenderer(lens, material, 0, 1);
+            DrawLensPass(command, lens, 1);
             if (mips) command.GenerateMips(bright);
             float lensPixels = LensPixels(lens, camera, target);
             int slot = Settings.RedDotActive ? 1 : 0;
@@ -696,13 +715,18 @@ namespace ScopeLensEffects
             float arcBoost = arcs ? Settings.RimArcSmallLightBoost.Value : 0f;
             float ghostBoost = anyGhost ? Settings.GhostSmallLightBoost.Value : 0f;
 
-            if ((arcBoost > 0f || ghostBoost > 0f) && lights)
+            bool boostPow = (arcBoost > 0f || ghostBoost > 0f) && lights;
+            bool powFromAlpha = boostPow && !oldWay &&
+                (arcBoost <= 0f || ArcPower() == DustPower()) && (ghostBoost <= 0f || GhostPower() == DustPower());
+            command.SetGlobalFloat(PowFromAlphaId, powFromAlpha ? 1f : 0f);
+
+            if (boostPow && !powFromAlpha)
             {
-                EnsureBoostTextures(target);
+                EnsureBoostTextures(target, true);
                 command.SetGlobalVector(PowKId, new Vector4(arcBoost > 0f ? ArcPower() : 1f, ghostBoost > 0f ? GhostPower() : 1f, 0f, 0f));
                 command.SetRenderTarget(new RenderTargetIdentifier(brightPow), depthId);
                 command.ClearRenderTarget(false, true, Color.clear);
-                command.DrawRenderer(lens, material, 0, 15);
+                DrawLensPass(command, lens, 15);
                 if (mips) command.GenerateMips(brightPow);
                 command.SetGlobalTexture(BrightPowId, brightPow);
             }
@@ -713,6 +737,7 @@ namespace ScopeLensEffects
 
             if (ghostBoost > 0f && maps && lights)
             {
+                EnsureBoostTextures(target, false);
                 float k = GhostPower();
                 command.SetGlobalVector(PowSelectId, new Vector4(0f, 1f, 0f, 0f));
                 RecordBlurMap(command, lens, target, lensPixels, 7,
@@ -723,7 +748,7 @@ namespace ScopeLensEffects
                 command.SetGlobalTexture(GhostLiftId, GhostLiftBId);
                 command.SetRenderTarget(new RenderTargetIdentifier(ghostSrc), depthId);
                 command.ClearRenderTarget(false, true, Color.clear);
-                command.DrawRenderer(lens, material, 0, 17);
+                DrawLensPass(command, lens, 17);
                 if (mips) command.GenerateMips(ghostSrc);
                 command.ReleaseTemporaryRT(GhostLiftAId);
                 command.ReleaseTemporaryRT(GhostLiftBId);
@@ -738,7 +763,7 @@ namespace ScopeLensEffects
             {
                 command.SetRenderTarget(new RenderTargetIdentifier(ghosts), depthId);
                 command.ClearRenderTarget(false, true, Color.clear);
-                command.DrawRenderer(lens, material, 0, 2);
+                DrawLensPass(command, lens, 2);
                 if (mips) command.GenerateMips(ghosts);
             }
             bool dustLight = DustOn() && maps && lights;
@@ -780,7 +805,7 @@ namespace ScopeLensEffects
                 command.SetGlobalTexture(CoverId, CoverAId);
             }
             command.SetRenderTarget(new RenderTargetIdentifier(target), depthId);
-            command.DrawRenderer(lens, material, 0, 0);
+            DrawLensPass(command, lens, 0);
             if (dustLight)
             {
                 command.ReleaseTemporaryRT(LightAId);
@@ -826,6 +851,7 @@ namespace ScopeLensEffects
                 if (world == null) { dustWorld = null; return; }
                 if (ReferenceEquals(world, dustWorld)) return;
                 dustWorld = world;
+                retriceSceneSearches = 0;
                 dustRaid = dustRaidRandom.Next(1, int.MaxValue);
                 dustOffsetsByKey.Clear();
                 if (DustEachRaid)
@@ -1033,7 +1059,7 @@ namespace ScopeLensEffects
             {
                 nextVigReadback = Time.frameCount + 10;
                 bool aligned = lastShift < AlignedShift;
-                command.RequestAsyncReadback(vigD, 1, request => OnShadowReadback(request, aligned));
+                command.RequestAsyncReadback(vigD, 1, aligned ? shadowReadbackAligned : shadowReadbackOff);
             }
 
             command.SetGlobalVector(BlurSigmaId, new Vector4(VigSigma, VigSigma, VigSigma, VigSigma));
@@ -1049,6 +1075,9 @@ namespace ScopeLensEffects
             command.DrawRenderer(lens, material, 0, 5);
             command.SetGlobalTexture(VigMapId, VigBlurId);
         }
+
+        private static readonly Action<AsyncGPUReadbackRequest> shadowReadbackAligned = request => OnShadowReadback(request, true),
+            shadowReadbackOff = request => OnShadowReadback(request, false);
 
         private static void OnShadowReadback(AsyncGPUReadbackRequest request, bool aligned)
         {
@@ -1167,7 +1196,7 @@ namespace ScopeLensEffects
             command.SetGlobalTexture(LightSrcId, source);
             command.SetRenderTarget(destination);
             command.ClearRenderTarget(false, true, Color.clear);
-            command.DrawRenderer(lens, material, 0, 16);
+            DrawLensPass(command, lens, 16);
         }
 
         internal const float DustBoostLevel = 0.2f;
@@ -1188,15 +1217,15 @@ namespace ScopeLensEffects
             command.GetTemporaryRT(idB, width, height, 0, FilterMode.Bilinear, format, RenderTextureReadWrite.Linear);
             command.SetRenderTarget(idA);
             command.ClearRenderTarget(false, true, Color.clear);
-            command.DrawRenderer(lens, material, 0, downPass);
+            DrawLensPass(command, lens, downPass);
             command.SetGlobalTexture(LightSrcId, idA);
             command.SetRenderTarget(idB);
             command.ClearRenderTarget(false, true, Color.clear);
-            command.DrawRenderer(lens, material, 0, 4);
+            DrawLensPass(command, lens, 4);
             command.SetGlobalTexture(LightSrcId, idB);
             command.SetRenderTarget(idA);
             command.ClearRenderTarget(false, true, Color.clear);
-            command.DrawRenderer(lens, material, 0, 5);
+            DrawLensPass(command, lens, 5);
             return new Vector2Int(width, height);
         }
 
@@ -1556,7 +1585,8 @@ namespace ScopeLensEffects
                 if (notedAliases.Add(path)) Plugin.Log.LogInfo($"[ScopeLens] '{path}' is the same glass as '{same}': it uses that glass's saved frame and dirt");
                 path = same;
             }
-            key = path + "|" + (filter != null && filter.sharedMesh != null ? filter.sharedMesh.name : "?");
+            Mesh keyMesh = filter != null ? filter.sharedMesh : null;
+            key = path + "|" + (keyMesh != null ? keyMesh.name : "?");
             scopeKeys[lens] = key;
             return key;
         }
@@ -2804,9 +2834,32 @@ namespace ScopeLensEffects
             }
         }
 
-        private static ScopePrefabCache clipOnDotCache;
-        private static Renderer clipOnDotGlass;
-        private static bool clipOnDotLogged;
+        private static ScopePrefabCache clipOnDotCache, clipOnDotNotedCache;
+        private static Renderer clipOnDotGlass, clipOnDotNotedGlass;
+        private static bool clipOnDotLogged, clipOnDotNoted;
+
+        private static Transform clipOnDotRoot;
+        private static readonly List<ScopeThermalVisionData> clipOnDotThermals = new List<ScopeThermalVisionData>();
+        private static readonly List<ScopeNightVisionData> clipOnDotNights = new List<ScopeNightVisionData>();
+
+        private static bool ClipOnDotIsDigital(Renderer dot)
+        {
+            Transform root = SightRoot(dot.transform);
+            if (root == null) return false;
+            if (root != clipOnDotRoot)
+            {
+                clipOnDotRoot = root;
+                clipOnDotThermals.Clear();
+                clipOnDotNights.Clear();
+                foreach (ScopeThermalVisionData t in root.GetComponentsInChildren<ScopeThermalVisionData>(true))
+                    if (t != null && SightRoot(t.transform) == root) clipOnDotThermals.Add(t);
+                foreach (ScopeNightVisionData n in root.GetComponentsInChildren<ScopeNightVisionData>(true))
+                    if (n != null && SightRoot(n.transform) == root) clipOnDotNights.Add(n);
+            }
+            foreach (ScopeThermalVisionData t in clipOnDotThermals) if (t != null && t.ThermalVision) return true;
+            foreach (ScopeNightVisionData n in clipOnDotNights) if (n != null && n.NightVision) return true;
+            return false;
+        }
 
         private static bool RecordDotBehindClipOn(SSAAPropagator ssaa, CommandBuffer command, Camera camera)
         {
@@ -2837,11 +2890,18 @@ namespace ScopeLensEffects
                     if (glass == null) continue;
                     if (clipOnDotGlass == null || (glass.gameObject.activeInHierarchy && !clipOnDotGlass.gameObject.activeInHierarchy)) clipOnDotGlass = glass;
                 }
-                Plugin.Log.LogInfo($"[ScopeLens][red dot] '{cache.name}' is a night vision / thermal device: red dot / reflex glass in its slots: " +
-                    (clipOnDotGlass != null ? $"'{clipOnDotGlass.name}' on '{ScopeName(clipOnDotGlass)}'" : "none"));
+
+                if (cache != clipOnDotNotedCache || clipOnDotGlass != clipOnDotNotedGlass || !clipOnDotNoted)
+                {
+                    clipOnDotNoted = true;
+                    clipOnDotNotedCache = cache;
+                    clipOnDotNotedGlass = clipOnDotGlass;
+                    Plugin.Log.LogInfo($"[ScopeLens][red dot] '{cache.name}' is a night vision / thermal device: red dot / reflex glass in its slots: " +
+                        (clipOnDotGlass != null ? $"'{clipOnDotGlass.name}' on '{ScopeName(clipOnDotGlass)}'" : "none"));
+                }
             }
             Renderer dot = clipOnDotGlass;
-            if (dot == null || !dot.enabled || !dot.gameObject.activeInHierarchy || IsDigitalDevice(SightRoot(dot.transform), null)) return false;
+            if (dot == null || !dot.enabled || !dot.gameObject.activeInHierarchy || ClipOnDotIsDigital(dot)) return false;
             bool skip = Settings.SkipDigitalClipOn != null && Settings.SkipDigitalClipOn.Value;
             if (!clipOnDotLogged)
             {
@@ -3577,12 +3637,18 @@ namespace ScopeLensEffects
             brightPow = ghostSrc = null;
         }
 
-        private static void EnsureBoostTextures(RenderTexture target)
+        private static void EnsureBoostTextures(RenderTexture target, bool pow)
         {
-            if (brightPow != null && brightPow.width == target.width && brightPow.height == target.height) return;
-            ReleaseBoostTextures();
-            brightPow = NewBoostTexture("Scope Lens Bright Power", target, RenderTextureFormat.RGHalf);
-            ghostSrc = NewBoostTexture("Scope Lens Ghost Source", target, RenderTextureFormat.ARGBHalf);
+            if (pow && !(brightPow != null && brightPow.width == target.width && brightPow.height == target.height))
+            {
+                if (brightPow != null) { brightPow.Release(); Object.Destroy(brightPow); }
+                brightPow = NewBoostTexture("Scope Lens Bright Power", target, RenderTextureFormat.RGHalf);
+            }
+            if (!(ghostSrc != null && ghostSrc.width == target.width && ghostSrc.height == target.height))
+            {
+                if (ghostSrc != null) { ghostSrc.Release(); Object.Destroy(ghostSrc); }
+                ghostSrc = NewBoostTexture("Scope Lens Ghost Source", target, RenderTextureFormat.ARGBHalf);
+            }
         }
 
         private static RenderTexture NewBoostTexture(string name, RenderTexture target, RenderTextureFormat format)

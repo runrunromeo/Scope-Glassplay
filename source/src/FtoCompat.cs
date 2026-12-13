@@ -37,111 +37,184 @@ namespace ScopeLensEffects
 
         private static FieldInfo reticleFrameField, opticFrameField, reticleBaseField;
 
-        internal static bool TryReticle(out Vector4 s0, out Vector4 frame, out Vector4 parameters, out Texture reticleBase, out string why)
+        private enum ReadState { NotReadable, NotRunning, NoMaterial, MaterialGone, PlaceNotSet, Failed, Live, InPicture }
+        private static int readFrame = -1;
+        private static ReadState readState;
+        private static Vector4 readS0, readFrameSize, readParams, readMaskJinv, readTemporal;
+        private static Texture readReticleBase;
+        private static bool readLive;
+        private static Exception readError;
+
+        private static Func<object> instanceGetter;
+        private static object boundInstance;
+        private static bool fieldsLooked;
+        private static Func<Renderer, bool> lockedCall;
+        private static Func<bool> liveCall;
+        private static readonly object[] lockedArgs = new object[1];
+
+        internal static bool TryReticle(out Vector4 s0, out Vector4 frame, out Vector4 parameters, out Texture reticleBase)
         {
-            s0 = frame = parameters = Vector4.zero;
-            reticleBase = null;
-            why = "";
-            if (instanceProperty == null || broken) { why = "FuckTheseOptics not readable"; return false; }
+            if (readFrame != Time.frameCount) Read();
+            s0 = readS0;
+            frame = readFrameSize;
+            parameters = readParams;
+            reticleBase = readState == ReadState.Live ? readReticleBase : null;
+            return readState == ReadState.Live || readState == ReadState.InPicture;
+        }
+
+        private static void Read()
+        {
+            readFrame = Time.frameCount;
+            readState = ReadState.NotReadable;
+            readS0 = readFrameSize = readParams = readMaskJinv = readTemporal = Vector4.zero;
+            readReticleBase = null;
+            readLive = false;
+            readError = null;
+            if (instanceProperty == null || broken) return;
             try
             {
-                object instance = instanceProperty.GetValue(null, null);
-                if (instance == null) { why = "its optic lock is not running"; return false; }
-                if (materialField == null)
-                {
-                    const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
-                    Type type = instance.GetType();
-                    materialField = type.GetField("_material", any);
-                    reticleLiveProperty = type.GetProperty("ReticleLive", any);
-                    reticleFrameField = type.GetField("_reticleFrame", any);
-                    opticFrameField = type.GetField("_opticFrame", any);
-                    reticleBaseField = type.GetField("_reticleBase", any);
-                    if (materialField == null)
-                    {
-                        why = "its material was not found (ReticleLive " + (reticleLiveProperty != null) + ")";
-                        return false;
-                    }
-                }
-                if (!(materialField.GetValue(instance) is Material material) || material == null) { why = "its material is gone"; return false; }
-                s0 = material.GetVector(S0Id);
-                frame = material.GetVector(FrameId);
-                parameters = material.GetVector(ParamsId);
-                if (!(parameters.x >= 1f && frame.z >= 1f && frame.w >= 1f))
-                {
-                    why = $"its picture place is not set (n {parameters.x:0.#}, internal {frame.z:0}x{frame.w:0})";
-                    return false;
-                }
-                bool live = reticleLiveProperty != null && (bool)reticleLiveProperty.GetValue(instance, null);
-
-                Texture target = (reticleBaseField != null ? reticleBaseField.GetValue(instance) as Texture : null) ?? material.GetTexture(ReticleBaseId);
-                if (target is RenderTexture rt && !rt.IsCreated()) target = null;
-                if (live && target != null)
-                {
-                    reticleBase = target;
-                    why = "its reticle target is live";
-                }
-                else
-                {
-                    string frames = reticleFrameField != null && opticFrameField != null
-                        ? $"reticle frame {reticleFrameField.GetValue(instance)}, picture frame {opticFrameField.GetValue(instance)}, now {Time.frameCount}"
-                        : "frames unknown";
-                    why = $"its reticle is in its picture (ReticleLive {(reticleLiveProperty == null ? "unknown" : live.ToString())}, " +
-                        $"reticle target {(target != null ? target.width + "x" + target.height : "none")}, {frames})";
-                }
-                return true;
+                object instance = Instance();
+                if (instance == null) { readState = ReadState.NotRunning; return; }
+                BindTo(instance);
+                if (materialField == null) { readState = ReadState.NoMaterial; return; }
+                if (!(materialField.GetValue(instance) is Material material) || material == null) { readState = ReadState.MaterialGone; return; }
+                readS0 = material.GetVector(S0Id);
+                readFrameSize = material.GetVector(FrameId);
+                readParams = material.GetVector(ParamsId);
+                if (!(readParams.x >= 1f && readFrameSize.z >= 1f && readFrameSize.w >= 1f)) { readState = ReadState.PlaceNotSet; return; }
+                readLive = reticleLiveProperty != null && (liveCall != null ? liveCall() : (bool)reticleLiveProperty.GetValue(instance, null));
+                readReticleBase = readLive ? ReticleTarget(instance, material) : null;
+                readState = readReticleBase != null ? ReadState.Live : ReadState.InPicture;
+                readMaskJinv = material.GetVector(MaskJinvId);
+                readTemporal = material.GetVector(TemporalId);
             }
             catch (Exception error)
             {
-                why = "reading it failed (" + error.GetType().Name + ": " + Inner(error).Message + ")";
+                readState = ReadState.Failed;
+                readError = error;
                 if (!notedReticle)
                 {
                     notedReticle = true;
-                    Plugin.Log.LogWarning("[ScopeLens] FuckTheseOptics' reticle could not be read: " + why);
+                    Plugin.Log.LogWarning("[ScopeLens] FuckTheseOptics' reticle could not be read: " + ReticleWhy());
                 }
-                return false;
             }
+        }
+
+        private static Texture ReticleTarget(object instance, Material material)
+        {
+            Texture target = reticleBaseField != null ? reticleBaseField.GetValue(instance) as Texture
+                : material.HasProperty(ReticleBaseId) ? material.GetTexture(ReticleBaseId) : null;
+            if (target == null) return null;
+            if (target is RenderTexture rt && !rt.IsCreated()) return null;
+            return target;
+        }
+
+        internal static string ReticleWhy()
+        {
+            switch (readState)
+            {
+                case ReadState.NotReadable: return "FuckTheseOptics not readable";
+                case ReadState.NotRunning: return "its optic lock is not running";
+                case ReadState.NoMaterial: return "its material was not found (ReticleLive " + (reticleLiveProperty != null) + ")";
+                case ReadState.MaterialGone: return "its material is gone";
+                case ReadState.PlaceNotSet: return $"its picture place is not set (n {readParams.x:0.#}, internal {readFrameSize.z:0}x{readFrameSize.w:0})";
+                case ReadState.Failed: return readError == null ? "reading it failed" : "reading it failed (" + readError.GetType().Name + ": " + Inner(readError).Message + ")";
+                case ReadState.Live: return "its reticle target is live";
+            }
+            try
+            {
+                object instance = boundInstance;
+                Texture target = instance != null && reticleBaseField != null ? reticleBaseField.GetValue(instance) as Texture : null;
+                string frames = instance != null && reticleFrameField != null && opticFrameField != null
+                    ? $"reticle frame {reticleFrameField.GetValue(instance)}, picture frame {opticFrameField.GetValue(instance)}, now {Time.frameCount}"
+                    : "frames unknown";
+                return $"its reticle is in its picture (ReticleLive {(reticleLiveProperty == null ? "unknown" : readLive.ToString())}, " +
+                    $"reticle target {(target != null ? target.width + "x" + target.height : "none")}, {frames})";
+            }
+            catch (Exception) { return "its reticle is in its picture"; }
         }
 
         private static readonly int MaskJinvId = Shader.PropertyToID("_FtoOpticMaskJinv"), TemporalId = Shader.PropertyToID("_FtoOpticTemporal");
 
-        internal static bool TryPictureDisc(out float radiusInternal, out float internalWidth, out string why)
+        internal static bool TryPictureDisc(out float radiusInternal, out float internalWidth)
         {
             radiusInternal = internalWidth = 0f;
-            if (!TryReticle(out _, out Vector4 frame, out Vector4 parameters, out _, out why)) return false;
+            if (!TryReticle(out _, out Vector4 frame, out Vector4 parameters, out _)) return false;
+            if (!DiscRadius(parameters, out float radiusC, out float det)) return false;
+            radiusInternal = radiusC / Mathf.Sqrt(det);
+            internalWidth = frame.z;
+            return true;
+        }
+
+        private static bool DiscRadius(Vector4 parameters, out float radiusC, out float det)
+        {
+            det = Mathf.Abs(readMaskJinv.x * readMaskJinv.w - readMaskJinv.y * readMaskJinv.z);
+            radiusC = readTemporal.w > 0f ? readTemporal.w : parameters.y;
+            return det > 1e-12f && radiusC > 0f && parameters.z > 0f;
+        }
+
+        internal static string PictureDiscWhy()
+        {
+            if (readState != ReadState.Live && readState != ReadState.InPicture) return ReticleWhy();
+            Vector4 jinv = readMaskJinv;
+            if (!DiscRadius(readParams, out float radiusC, out float det)) return $"its picture disc is not set (det {det}, radius {radiusC}, fade {readParams.z})";
+            return $"mask radius {radiusC:0.###} c ({(readTemporal.w > 0f ? "mask" : "mask + margin")}), Jinv ({jinv.x:0.####}, {jinv.y:0.####}, {jinv.z:0.####}, {jinv.w:0.####}), picture n {readParams.x:0}";
+        }
+
+        private static object Instance() => instanceGetter != null ? instanceGetter() : instanceProperty.GetValue(null, null);
+
+        private static void BindTo(object instance)
+        {
+            if (instance == null || ReferenceEquals(instance, boundInstance)) return;
+            boundInstance = instance;
+            if (!fieldsLooked)
+            {
+                fieldsLooked = true;
+                const BindingFlags any = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                Type type = instance.GetType();
+                materialField = type.GetField("_material", any);
+                reticleLiveProperty = type.GetProperty("ReticleLive", any);
+                reticleFrameField = type.GetField("_reticleFrame", any);
+                opticFrameField = type.GetField("_opticFrame", any);
+                reticleBaseField = type.GetField("_reticleBase", any);
+                opticField = type.GetField("_optic", any);
+            }
+            lockedCall = MakeDelegate<Func<Renderer, bool>>(instance, lockedMethod);
+            liveCall = reticleLiveProperty != null && reticleLiveProperty.PropertyType == typeof(bool)
+                ? MakeDelegate<Func<bool>>(instance, reticleLiveProperty.GetGetMethod(true)) : null;
+        }
+
+        private static T MakeDelegate<T>(object target, MethodInfo method) where T : class
+        {
+            if (method == null) return null;
             try
             {
-                object instance = instanceProperty.GetValue(null, null);
-                if (!(materialField.GetValue(instance) is Material material) || material == null) { why = "its material is gone"; return false; }
-                Vector4 jinv = material.GetVector(MaskJinvId), temporal = material.GetVector(TemporalId);
-                float det = Mathf.Abs(jinv.x * jinv.w - jinv.y * jinv.z);
-                float radiusC = temporal.w > 0f ? temporal.w : parameters.y;
-                if (!(det > 1e-12f) || !(radiusC > 0f) || parameters.z <= 0f) { why = $"its picture disc is not set (det {det}, radius {radiusC}, fade {parameters.z})"; return false; }
-                radiusInternal = radiusC / Mathf.Sqrt(det);
-                internalWidth = frame.z;
-                why = $"mask radius {radiusC:0.###} c ({(temporal.w > 0f ? "mask" : "mask + margin")}), Jinv ({jinv.x:0.####}, {jinv.y:0.####}, {jinv.z:0.####}, {jinv.w:0.####}), picture n {parameters.x:0}";
-                return true;
+                return (method.IsStatic ? Delegate.CreateDelegate(typeof(T), method, false) : Delegate.CreateDelegate(typeof(T), target, method, false)) as T;
             }
-            catch (Exception error)
-            {
-                why = "reading it failed (" + error.GetType().Name + ": " + Inner(error).Message + ")";
-                return false;
-            }
+            catch (Exception) { return null; }
         }
 
         private static FieldInfo opticField;
         private static readonly int OpticJinvId = Shader.PropertyToID("_FtoOpticJinv");
 
+        private static int opticCameraFrame = -1;
+        private static Camera opticCamera;
+
         internal static Camera OpticCamera()
         {
             if (instanceProperty == null || broken) return null;
+            if (opticCameraFrame == Time.frameCount) return opticCamera;
+            opticCameraFrame = Time.frameCount;
+            opticCamera = null;
             try
             {
-                object instance = instanceProperty.GetValue(null, null);
+                object instance = Instance();
                 if (instance == null) return null;
-                if (opticField == null) opticField = instance.GetType().GetField("_optic", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
-                return opticField?.GetValue(instance) as Camera;
+                BindTo(instance);
+                opticCamera = opticField?.GetValue(instance) as Camera;
             }
-            catch (Exception) { return null; }
+            catch (Exception) { opticCamera = null; }
+            return opticCamera;
         }
 
         internal static bool TryOpticDisc(out Vector4 s0, out Vector4 jinv, out Vector4 parameters)
@@ -150,7 +223,7 @@ namespace ScopeLensEffects
             if (instanceProperty == null || broken || materialField == null) return false;
             try
             {
-                object instance = instanceProperty.GetValue(null, null);
+                object instance = Instance();
                 if (instance == null || !(materialField.GetValue(instance) is Material material) || material == null) return false;
                 s0 = material.GetVector(S0Id);
                 jinv = material.GetVector(OpticJinvId);
@@ -167,6 +240,7 @@ namespace ScopeLensEffects
 
         internal static bool Locked(Renderer lens)
         {
+            readFrame = -1;
             LockedThisFrame = LockedNow(lens);
             return LockedThisFrame;
         }
@@ -185,8 +259,9 @@ namespace ScopeLensEffects
             {
                 try
                 {
-                    instance = instanceProperty.GetValue(null, null);
-                    locked = instance != null && lens != null && (bool)lockedMethod.Invoke(instance, new object[] { lens });
+                    instance = Instance();
+                    BindTo(instance);
+                    locked = instance != null && lens != null && (lockedCall != null ? lockedCall(lens) : InvokeLocked(instance, lens));
                 }
                 catch (Exception error)
                 {
@@ -198,6 +273,13 @@ namespace ScopeLensEffects
             }
             Note(lens, locked, instance != null);
             return locked;
+        }
+
+        private static bool InvokeLocked(object instance, Renderer lens)
+        {
+            lockedArgs[0] = lens;
+            try { return (bool)lockedMethod.Invoke(instance, lockedArgs); }
+            finally { lockedArgs[0] = null; }
         }
 
         private static void Look()
@@ -237,6 +319,7 @@ namespace ScopeLensEffects
                 instanceProperty = null;
                 return;
             }
+            instanceGetter = MakeDelegate<Func<object>>(null, instanceProperty.GetGetMethod(true));
             Plugin.Log.LogInfo("[ScopeLens] FuckTheseOptics " + version + " found: lens draw hooked through it " + LensHook.FtoLensDraw +
                 ", Pixel-locked optics setting " + (pixelLock != null ? (pixelLock.Value ? "on" : "off") : "unknown") +
                 ". While it owns a scope's picture the scope effects are drawn over it (4. Debug / Scope Effects With FuckTheseOptics: " +
@@ -251,7 +334,8 @@ namespace ScopeLensEffects
                 stateLogs++;
                 lastLocked = locked; lastPixelLock = setting; lastInstance = instance; lastLens = lens;
                 Plugin.Log.LogInfo("[ScopeLens] FuckTheseOptics at the first scope frame: optic lock " + (instance ? "running" : "not running (failed or skipped at start-up)") +
-                    ", Pixel-locked optics " + (pixelLock != null ? (setting ? "on" : "off") : "unknown") + ", owns '" + Name(lens) + "': " + locked);
+                    ", Pixel-locked optics " + (pixelLock != null ? (setting ? "on" : "off") : "unknown") + ", owns '" + Name(lens) + "': " + locked +
+                    " (asked through delegates: instance " + (instanceGetter != null) + ", lock " + (lockedCall != null) + ", reticle live " + (liveCall != null) + ")");
                 if (locked) locks++;
                 return;
             }

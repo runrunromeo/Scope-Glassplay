@@ -52,7 +52,7 @@ namespace ScopeLensEffects
             command.SetGlobalTexture(BrightRawId, brightRaw);
 
             command.SetRenderTarget(new RenderTargetIdentifier(bright), depthId);
-            command.DrawRenderer(lens, material, 0, SteadyApplyPass);
+            DrawLensPass(command, lens, SteadyApplyPass);
             if (mips) command.GenerateMips(bright);
 
             command.SetGlobalVector(PowSelectId, Vector4.zero);
@@ -101,7 +101,7 @@ namespace ScopeLensEffects
 
             command.SetGlobalVector(SteadyUvId, new Vector4(1f / target.width, 1f / target.height, 0f, 0f));
             command.SetRenderTarget(new RenderTargetIdentifier(bright), depthId);
-            command.DrawRenderer(lens, material, 0, SteadyApplyPass);
+            DrawLensPass(command, lens, SteadyApplyPass);
             if (mips) command.GenerateMips(bright);
             return true;
         }

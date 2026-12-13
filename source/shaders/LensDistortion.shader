@@ -27,6 +27,7 @@ Shader "ScopeLensEffects/LensDistortion"
         sampler2D _ScopeLensGhostLift;
         float4 _PowK;
         float4 _PowSelect;
+        float _SgPowFromAlpha;
         float4 _Lift;
         sampler2D _ScopeLensCover;
         float4 _BlurSigma;
@@ -158,7 +159,9 @@ Shader "ScopeLensEffects/LensDistortion"
         float ShapeRadius(float2 p)
         {
             if (_ShapeInfo.x < 0.5) return 1.0;
-            float a = atan2(p.y, p.x) * 0.15915494;
+
+            float2 d = dot(p, p) > 1e-16 ? p : float2(1.0, 0.0);
+            float a = atan2(d.y, d.x) * 0.15915494;
             float t = frac(a + 1.0) * 128.0;
             if (_ShapeInfo.y > 0.5)
                 return max(tex2Dlod(_ScopeLensShapeLive, float4((t + 0.5) / 128.0, 0.5, 0, 0)).r * FrameSize(), 1e-3);
@@ -474,7 +477,7 @@ Shader "ScopeLensEffects/LensDistortion"
             float2 shadowMove = 0;
             if (want > 1e-6)
             {
-                float2 dir = shadowWant / want;
+                float2 dir = shadowWant / max(want, 1e-6);
                 float along = dot(x, dir);
                 float limit = ReadLimit();
                 float room = max(-along + sqrt(max(along * along - (dot(x, x) - limit * limit), 0.0)), 0.0);
@@ -804,7 +807,14 @@ Shader "ScopeLensEffects/LensDistortion"
                 float3 ghost = 0;
                 if (lightOn > 0.0) ghost = tex2Dlod(_ScopeLensGhost, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0)).rgb * lightOn;
 
+                float4 lightMap = 0;
+                bool dustLit = false;
                 if (_Dust.y > 0.0 && lightOn > 0.0)
+                {
+                    lightMap = tex2Dlod(_ScopeLensLight, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0));
+                    dustLit = any(lightMap.rgb != 0.0);
+                }
+                if (dustLit)
                 {
                     float dust = 0;
                     [loop] for (int layer = 0; layer < 7; layer++)
@@ -818,7 +828,6 @@ Shader "ScopeLensEffects/LensDistortion"
                     {
 
                         float reach = max(_Dust.x, 0.01);
-                        float4 lightMap = tex2Dlod(_ScopeLensLight, float4(pixel * _ScopeLensCopy_TexelSize.xy, 0, 0));
                         float3 light = lightMap.rgb;
 
                         if (_Dust.w > 0.0)
@@ -916,17 +925,21 @@ Shader "ScopeLensEffects/LensDistortion"
                     colour += streak * dash * shade * _Tube.x * 3.0 * lightOn;
                 }
 
-                float ringAt = 1.0 - soft * 0.5;
-                float ringD = (r - ringAt) / max(_Shadow.w, 1e-3);
-                float ring = exp(-ringD * ringD);
-                float2 dir = r > 1e-4 ? q / r : float2(1, 0);
-                float angle = atan2(dir.y, dir.x);
-                float3 tint = lerp(float3(0.35, 1.0, 0.55), float3(1.0, 0.35, 0.85), 0.5 + 0.5 * sin(angle + 1.2));
-                float3 inside = Fetch(pixel, p, Safe(s + dir * (ringAt - 0.15) * rho), toPixel).rgb;
-                float3 centre = Fetch(pixel, p, Safe(s), toPixel).rgb;
-                float3 opposite = Fetch(pixel, p, Safe(s - dir * (ringAt - 0.15) * rho), toPixel).rgb;
-                float glow = dot(inside * 0.5 + centre * 0.25 + opposite * 0.25, luma);
-                colour += tint * ring * _Shadow.z * (glow + 0.02);
+                bool rimGlow = _Shadow.z != 0.0;
+                if (rimGlow)
+                {
+                    float ringAt = 1.0 - soft * 0.5;
+                    float ringD = (r - ringAt) / max(_Shadow.w, 1e-3);
+                    float ring = exp(-ringD * ringD);
+                    float2 dir = r > 1e-4 ? q / r : float2(1, 0);
+                    float angle = atan2(dir.y, dir.x);
+                    float3 tint = lerp(float3(0.35, 1.0, 0.55), float3(1.0, 0.35, 0.85), 0.5 + 0.5 * sin(angle + 1.2));
+                    float3 inside = Fetch(pixel, p, Safe(s + dir * (ringAt - 0.15) * rho), toPixel).rgb;
+                    float3 centre = Fetch(pixel, p, Safe(s), toPixel).rgb;
+                    float3 opposite = Fetch(pixel, p, Safe(s - dir * (ringAt - 0.15) * rho), toPixel).rgb;
+                    float glow = dot(inside * 0.5 + centre * 0.25 + opposite * 0.25, luma);
+                    colour += tint * ring * _Shadow.z * (glow + 0.02);
+                }
 
                 if (_Debug.x > 0.5)
                 {
@@ -1109,7 +1122,13 @@ Shader "ScopeLensEffects/LensDistortion"
                          + tex2Dlod(_ScopeLensBright, float4(uv + float2(q.x, -q.y), 0, lod)).rgb
                          + tex2Dlod(_ScopeLensBright, float4(uv - q, 0, lod)).rgb;
                 float a = 0;
-                if (dot(_PowSelect.xy, 1.0) > 0.0)
+
+                if (dot(_PowSelect.xy, 1.0) > 0.0 && _SgPowFromAlpha > 0.5)
+                    a = (tex2Dlod(_ScopeLensBright, float4(uv + float2(q.x, q.y), 0, lod)).a
+                       + tex2Dlod(_ScopeLensBright, float4(uv + float2(-q.x, q.y), 0, lod)).a
+                       + tex2Dlod(_ScopeLensBright, float4(uv + float2(q.x, -q.y), 0, lod)).a
+                       + tex2Dlod(_ScopeLensBright, float4(uv - q, 0, lod)).a) * dot(_PowSelect.xy, 1.0);
+                else if (dot(_PowSelect.xy, 1.0) > 0.0)
                     a = dot(tex2Dlod(_ScopeLensBrightPow, float4(uv + float2(q.x, q.y), 0, lod)).rg
                           + tex2Dlod(_ScopeLensBrightPow, float4(uv + float2(-q.x, q.y), 0, lod)).rg
                           + tex2Dlod(_ScopeLensBrightPow, float4(uv + float2(q.x, -q.y), 0, lod)).rg
@@ -1951,11 +1970,19 @@ Shader "ScopeLensEffects/LensDistortion"
 
             float FarRaw(float2 uv)
             {
-                if (_SgFarMode.x > 1.5) return EyeMetres(uv);
-                float a = tex2Dlod(_SgFarA, float4(uv, 0, 0)).r;
-                if (_SgFarMode.x > 0.5) return max(a, 0.0);
-                float b = tex2Dlod(_SgFarB, float4(uv, 0, 0)).r;
-                return b > 1e-3 ? max(a / b, 0.0) : 0.0;
+                float distance = 0.0;
+                if (_SgFarMode.x > 1.5) distance = EyeMetres(uv);
+                else
+                {
+                    float a = tex2Dlod(_SgFarA, float4(uv, 0, 0)).r;
+                    if (_SgFarMode.x > 0.5) distance = max(a, 0.0);
+                    else
+                    {
+                        float b = tex2Dlod(_SgFarB, float4(uv, 0, 0)).r;
+                        if (b > 1e-3) distance = max(a / max(b, 1e-3), 0.0);
+                    }
+                }
+                return distance;
             }
 
             float4 fragFar(v2f i) : SV_Target

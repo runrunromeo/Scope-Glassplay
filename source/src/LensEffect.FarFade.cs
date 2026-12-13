@@ -23,13 +23,13 @@ namespace ScopeLensEffects
 #pragma warning disable CS0414
         private static bool farOn;
 #pragma warning restore CS0414
-        private static readonly HashSet<string> notedFar = new HashSet<string>();
 
-        private static void NoteFar(string kind, string text)
-        {
-            if (notedFar.Count > 60 || !notedFar.Add(kind)) return;
-            Plugin.Log.LogInfo("[ScopeLens][far light fade] " + text);
-        }
+        private enum FarNote { NoDepth, NoDepthPip, ScopeWait, FtoNone, FtoSize, NativeNone, ScopeDepth, OnMain, OnFto, OnScope }
+        private static readonly HashSet<long> notedFar = new HashSet<long>();
+
+        private static bool FarNew(FarNote kind, int id) => notedFar.Count <= 60 && notedFar.Add((long)id * 16 + (int)kind);
+
+        private static void NoteFar(string text) => Plugin.Log.LogInfo("[ScopeLens][far light fade] " + text);
 
         private static void FailFar(Exception error)
         {
@@ -47,20 +47,25 @@ namespace ScopeLensEffects
             if (farFailed || Settings.FarLightFade == null) return;
             try
             {
-                bool dot = Settings.RedDotActive;
+                bool mainDepth = Settings.RedDotActive;
+                string source = "red dots";
+                FarNote noDepth = FarNote.NoDepth;
                 float mode;
-                string what;
-                if (dot)
+
+                string what = null;
+                int id = lens.GetInstanceID();
+                if (mainDepth)
                 {
                     bool depth = (camera.depthTextureMode & DepthTextureMode.Depth) != 0 || camera.actualRenderingPath == RenderingPath.DeferredShading;
                     if (!depth)
                     {
-                        NoteFar("dot-nodepth", $"red dots: the camera '{camera.name}' keeps no depth ({camera.actualRenderingPath}, {camera.depthTextureMode}): " +
-                            "every light counts fully on red dots");
+                        if (FarNew(noDepth, 0))
+                            NoteFar($"{source}: the camera '{camera.name}' keeps no depth ({camera.actualRenderingPath}, {camera.depthTextureMode}): " +
+                                "every light counts fully on red dots");
                         return;
                     }
                     mode = 2f;
-                    what = $"red dots: distances from the camera '{camera.name}' depth ({camera.actualRenderingPath})";
+                    if (FarNew(FarNote.OnMain, id)) what = $"{source}: distances from the camera '{camera.name}' depth ({camera.actualRenderingPath})";
                 }
                 else
                 {
@@ -70,22 +75,25 @@ namespace ScopeLensEffects
                     bool fresh = scopeDistance != null && scopeDistance.IsCreated() && Time.frameCount - scopeDistanceFrame <= 2;
                     if (!fresh)
                     {
-                        NoteFar("scope-wait-" + lens.GetInstanceID(), $"lens '{lens.name}' on '{ScopeName(lens)}': no distance picture from the scope camera yet " +
-                            $"(camera {(retriceCamera != null ? "'" + retriceCamera.name + "'" : "not found")}, picture " +
-                            $"{(scopeDistance == null ? "none" : (Time.frameCount - scopeDistanceFrame) + " frames old")}): every light counts fully until it comes");
+                        if (FarNew(FarNote.ScopeWait, id))
+                            NoteFar($"lens '{lens.name}' on '{ScopeName(lens)}': no distance picture from the scope camera yet " +
+                                $"(camera {(retriceCamera != null ? "'" + retriceCamera.name + "'" : "not found")}, picture " +
+                                $"{(scopeDistance == null ? "none" : (Time.frameCount - scopeDistanceFrame) + " frames old")}): every light counts fully until it comes");
                         return;
                     }
                     if (FtoCompat.LockedThisFrame)
                     {
-                        if (!FtoCompat.TryReticle(out Vector4 s0, out Vector4 frame, out Vector4 parameters, out _, out string why))
+                        if (!FtoCompat.TryReticle(out Vector4 s0, out Vector4 frame, out Vector4 parameters, out _))
                         {
-                            NoteFar("fto-none-" + lens.GetInstanceID(), $"lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: its picture placement not read ({why}): every light counts fully");
+                            if (FarNew(FarNote.FtoNone, id))
+                                NoteFar($"lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: its picture placement not read ({FtoCompat.ReticleWhy()}): every light counts fully");
                             return;
                         }
                         if (Mathf.Abs(scopeDistance.width - parameters.x) > 0.5f || Mathf.Abs(scopeDistance.height - parameters.x) > 0.5f || parameters.z <= 0f)
                         {
-                            NoteFar("fto-size-" + lens.GetInstanceID(), $"lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: distance picture {scopeDistance.width}x{scopeDistance.height}, " +
-                                $"its picture {parameters.x:0} px, fade {parameters.z:0.00}: not the same, every light counts fully");
+                            if (FarNew(FarNote.FtoSize, id))
+                                NoteFar($"lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: distance picture {scopeDistance.width}x{scopeDistance.height}, " +
+                                    $"its picture {parameters.x:0} px, fade {parameters.z:0.00}: not the same, every light counts fully");
                             return;
                         }
                         command.GetTemporaryRT(FarAId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.RHalf, RenderTextureReadWrite.Linear);
@@ -100,15 +108,17 @@ namespace ScopeLensEffects
                         command.DrawRenderer(lens, material, 0, FtoReticlePass);
                         command.SetGlobalVector(FtoParamsId, parameters);
                         mode = 1f;
-                        what = $"lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: distances from the scope camera '{retriceCamera.name}' " +
-                            $"({retriceCamera.actualRenderingPath}), laid like its picture ({parameters.x:0} px)";
+                        if (FarNew(FarNote.OnFto, id))
+                            what = $"lens '{lens.name}' on '{ScopeName(lens)}' with FuckTheseOptics: distances from the scope camera '{retriceCamera.name}' " +
+                                $"({retriceCamera.actualRenderingPath}), laid like its picture ({parameters.x:0} px)";
                     }
                     else
                     {
                         Texture camTex = Shader.GetGlobalTexture(CamTexId);
                         if (nativeMaterial == null || camTex == null)
                         {
-                            NoteFar("native-none-" + lens.GetInstanceID(), $"lens '{lens.name}' on '{ScopeName(lens)}': the game's lens material or scope picture not found: every light counts fully");
+                            if (FarNew(FarNote.NativeNone, id))
+                                NoteFar($"lens '{lens.name}' on '{ScopeName(lens)}': the game's lens material or scope picture not found: every light counts fully");
                             return;
                         }
                         int passes = Mathf.Min(nativeMaterial.passCount, 4);
@@ -126,8 +136,9 @@ namespace ScopeLensEffects
                         command.SetGlobalTexture(CamTexId, camTex);
                         command.SetGlobalTexture(FarBId, new RenderTargetIdentifier(FarBId));
                         mode = 0f;
-                        what = $"lens '{lens.name}' on '{ScopeName(lens)}': distances from the scope camera '{retriceCamera.name}' ({retriceCamera.actualRenderingPath}, " +
-                            $"picture {scopeDistance.width}x{scopeDistance.height}), read through the game's lens ({passes} passes)";
+                        if (FarNew(FarNote.OnScope, id))
+                            what = $"lens '{lens.name}' on '{ScopeName(lens)}': distances from the scope camera '{retriceCamera.name}' ({retriceCamera.actualRenderingPath}, " +
+                                $"picture {scopeDistance.width}x{scopeDistance.height}), read through the game's lens ({passes} passes)";
                     }
                     command.SetGlobalTexture(FarAId, new RenderTargetIdentifier(FarAId));
                 }
@@ -136,13 +147,12 @@ namespace ScopeLensEffects
                 command.SetGlobalVector(FarModeId, new Vector4(mode, reach, 0f, 0f));
                 command.SetRenderTarget(farMap);
                 command.ClearRenderTarget(false, true, Color.clear);
-                command.DrawRenderer(lens, material, 0, FarPass);
+                DrawLensPass(command, lens, FarPass);
                 command.SetGlobalTexture(FarId, farMap);
                 float start = Mathf.Clamp(Settings.FarLightFade.Value, 0f, 100f);
                 command.SetGlobalVector(FarFadeId, new Vector4(1f, start, 0f, 0f));
                 farOn = true;
-                NoteFar((dot ? "dot-on-" : "scope-on-") + lens.GetInstanceID() + "-" + mode, what +
-                    $"; full effect up to {start:0} m, none from {2f * start:0} m");
+                if (what != null) NoteFar(what + $"; full effect up to {start:0} m, none from {2f * start:0} m");
             }
             catch (Exception error) { FailFar(error); }
         }
@@ -193,7 +203,8 @@ namespace ScopeLensEffects
                 if (camera.actualRenderingPath != RenderingPath.DeferredShading && (camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 {
                     camera.depthTextureMode |= DepthTextureMode.Depth;
-                    NoteFar("scope-depth-" + camera.GetInstanceID(), $"scope camera '{camera.name}' ({camera.actualRenderingPath}) kept no depth: asked to keep it");
+                    if (FarNew(FarNote.ScopeDepth, camera.GetInstanceID()))
+                        NoteFar($"scope camera '{camera.name}' ({camera.actualRenderingPath}) kept no depth: asked to keep it");
                 }
                 Texture camTex = Shader.GetGlobalTexture(CamTexId);
                 int width = camTex != null ? camTex.width : camera.pixelWidth, height = camTex != null ? camTex.height : camera.pixelHeight;
