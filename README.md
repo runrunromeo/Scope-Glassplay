@@ -103,7 +103,7 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 - **Works with [PiP Disabler](https://github.com/Fiodorwellfme/PiP-Disabler)** (2.1.0). On a scope it draws without the picture-in-picture view, the lens effects are drawn on its picture: dirt, ghosts, rim arcs, edge distortion and colour fringe. PiP Disabler's own zoom, vignette and reticle stay as they are. Nothing to set: it switches on by itself when PiP Disabler is installed. Its vignette is the only dark ring by default; **PiP Disabler Eye Box** (01. General, advanced) adds this mod's eye box shadow too. **PiP Disabler Effects** (01. General, advanced) turns the effects off there. Scopes PiP Disabler leaves alone, and red dot / reflex sights, get their effects as usual.
 
-  **PiP Disabler can cause excessive zoom when aiming down sights (ADS).** PiP Disabler calculates magnification using its own `Baseline FOV` setting. Scope Glassplay does not change that calculation. We reproduced the extra zoom on the HHS-1 at 3× with Scope Glassplay turned off.
+  **PiP Disabler can cause excessive zoom when aiming down sights (ADS).** PiP Disabler calculates magnification using its own `Baseline FOV` setting. Scope Glassplay does not change that calculation. Tests resulting extra zoom on the HHS-1 at 3x with Scope Glassplay turned off.
 
 ## Install
 
