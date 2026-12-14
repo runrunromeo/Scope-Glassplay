@@ -142,6 +142,12 @@ namespace ScopeLensEffects
             Add(shown, inner, s, dev, "Dust Small Light Boost", true);
         }
 
+        internal static ConfigEntry<bool> Toggle(ConfigFile shown, string section, string key, bool value, string text, bool advanced)
+        {
+            return shown.Bind(section, key, value, new ConfigDescription(text, null,
+                new ConfigurationManagerAttributes { Order = --order, IsAdvanced = advanced ? true : (bool?)null }));
+        }
+
         private static ConfigEntry<float> Percent(ConfigFile shown, string section, string key, float min, string text)
         {
             return shown.Bind(section, key, 100f, new ConfigDescription(text, new AcceptableValueRange<float>(min, 100f),

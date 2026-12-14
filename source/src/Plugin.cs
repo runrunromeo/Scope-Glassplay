@@ -8,11 +8,13 @@ using HarmonyLib;
 namespace ScopeLensEffects
 {
     [BepInPlugin(Guid, Name, Version)]
+
+    [BepInDependency("com.fiodor.pipdisabler", BepInDependency.DependencyFlags.SoftDependency)]
     public sealed class Plugin : BaseUnityPlugin
     {
         public const string Guid = "com.runrunromeo.scopeglassplay";
         public const string Name = "Scope Glassplay";
-        public const string Version = "1.2.3";
+        public const string Version = "1.2.4";
         internal const string DevGuid = "scopeglassplay.dev.spt416";
 
         internal static ManualLogSource Log;
@@ -20,7 +22,7 @@ namespace ScopeLensEffects
 
         internal static bool On => Settings.Enabled.Value && !DevBuildOn();
 
-        private static readonly string[] DevGuids = { DevGuid, "scopeglassplay.ftodev.spt416" };
+        private static readonly string[] DevGuids = { DevGuid, "scopeglassplay.ftodev.spt416", "scopeglassplay.pipdev.spt416" };
         private static readonly List<ConfigEntry<bool>> devEnabled = new List<ConfigEntry<bool>>();
         private static bool devLooked, notedStandAside;
 
@@ -55,6 +57,7 @@ namespace ScopeLensEffects
             Log = Logger;
             Settings.Bind(Config);
             harmony = new Harmony(Guid);
+            PiPDisablerCompat.Initialize(Config, harmony);
             try
             {
                 LensHook.Install(harmony);
@@ -77,6 +80,7 @@ namespace ScopeLensEffects
 
         private void OnDestroy()
         {
+            PiPDisablerCompat.Release();
             LensEffect.Release();
         }
     }

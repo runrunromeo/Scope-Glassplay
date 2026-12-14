@@ -33,6 +33,7 @@ folder here before building.
 | `src/LensEffect.cs` | Draws the effects on the scope picture and on red dot / reflex glass, with the built-in sight data. |
 | `src/LensEffect.Steady.cs` | Light Steadying Time: the light effects follow a light's brightness smoothly. |
 | `src/LensEffect.LightSkip.cs` | Skip Light Effects With No Light. |
+| `src/PiPDisablerCompat.cs` | Works with PiP Disabler: the effects on the scope picture it draws without picture-in-picture. |
 | `src/Settings.cs` | All effect settings (bound to a file that is never written). |
 | `src/ReleaseMenu.cs` | The F12 menu (24 sections) and how it feeds the effect settings (Overall Strength, Dirt %). |
 | `src/ReleaseDefaults.cs` | The default look. |

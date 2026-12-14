@@ -149,6 +149,7 @@ namespace ScopeLensEffects
         public static void BeforeFtoLens(SSAAPropagator instance, CommandBuffer external)
         {
             if (instance == null || !Plugin.On || LensEffect.Disabled) return;
+            if (PiPDisablerCompat.OwnsView(instance)) return;
             LensEffect.BeforeFtoLens(instance, external ?? OwnBuffer(instance));
         }
 
@@ -182,6 +183,11 @@ namespace ScopeLensEffects
 
         public static void AfterOpticStep(SSAAPropagator instance, CommandBuffer external)
         {
+            if (instance != null && Plugin.On && !LensEffect.Disabled && PiPDisablerCompat.OwnsView(instance))
+            {
+                PiPDisablerCompat.Record(instance, external ?? OwnBuffer(instance));
+                return;
+            }
             if (instance == null || !Plugin.On || !Settings.RedDotEnabled.Value || LensEffect.Disabled ||
                 LensEffect.RedDotDisabled || LensEffect.UnmarkedRedDotDisabled) return;
 
@@ -212,6 +218,7 @@ namespace ScopeLensEffects
 
         public static void AfterCollimator(SSAAPropagator instance, CommandBuffer external)
         {
+            if (instance != null && PiPDisablerCompat.OwnsView(instance)) return;
             if (instance == null || !Plugin.On || !Settings.RedDotEnabled.Value || LensEffect.Disabled || LensEffect.RedDotDisabled) return;
             try
             {
@@ -225,6 +232,7 @@ namespace ScopeLensEffects
 
         public static void AfterNativeLens(SSAAPropagator instance, CommandBuffer external)
         {
+            if (instance != null && PiPDisablerCompat.OwnsView(instance)) return;
             if (instance != null && Lens(instance) != null) LensEffect.MarkFirstAim(Plugin.On && !LensEffect.Disabled);
             if (instance == null || !Plugin.On || LensEffect.Disabled) return;
 

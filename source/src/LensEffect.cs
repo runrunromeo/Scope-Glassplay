@@ -684,6 +684,11 @@ namespace ScopeLensEffects
 
         private static void DrawLensPass(CommandBuffer command, Renderer lens, int pass)
         {
+            if (noPipMesh != null)
+            {
+                command.DrawMesh(noPipMesh, lens.localToWorldMatrix, material, 0, pass);
+                return;
+            }
             command.DrawRenderer(lens, material, 0, pass);
         }
 
@@ -1276,6 +1281,7 @@ namespace ScopeLensEffects
             RepairMissingLensMesh(lens, filterComponent);
             Mesh mesh = filterComponent != null ? filterComponent.sharedMesh : null;
             if (mesh == null && lens is SkinnedMeshRenderer skinned) mesh = skinned.sharedMesh;
+            if (noPipMesh != null) mesh = noPipMesh;
             Bounds bounds = mesh != null ? mesh.bounds : lens.localBounds;
             Vector3 size = bounds.size;
             int thin = size.x <= size.y && size.x <= size.z ? 0 : size.y <= size.z ? 1 : 2;
@@ -1298,6 +1304,7 @@ namespace ScopeLensEffects
 
         private static void RepairMissingLensMesh(Renderer lens, MeshFilter filter)
         {
+            if (noPipMesh != null) return;
             if (filter == null || filter.sharedMesh != null || !lensRepairTried.Add(lens)) return;
             try
             {
@@ -1586,6 +1593,9 @@ namespace ScopeLensEffects
                 path = same;
             }
             Mesh keyMesh = filter != null ? filter.sharedMesh : null;
+            if (filter != null && noPipMesh != null) keyMesh = noPipMesh;
+
+            if (keyMesh != null && keyMesh.vertexCount == 0) return path + "|?";
             key = path + "|" + (keyMesh != null ? keyMesh.name : "?");
             scopeKeys[lens] = key;
             return key;

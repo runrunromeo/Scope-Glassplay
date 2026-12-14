@@ -50,6 +50,7 @@ namespace ScopeLensEffects
                 bool mainDepth = Settings.RedDotActive;
                 string source = "red dots";
                 FarNote noDepth = FarNote.NoDepth;
+                if (noPipMesh != null) { mainDepth = true; source = "PiP Disabler"; noDepth = FarNote.NoDepthPip; }
                 float mode;
 
                 string what = null;
