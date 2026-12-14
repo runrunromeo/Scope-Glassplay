@@ -80,7 +80,7 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 | Section | What is there |
 |---|---|
-| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Night Vision / Thermal Clip-Ons, Skip Light Effects With No Light, Far Light Fade Distance, 1x Sight Effect In Magnifier Mode. |
+| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Night Vision / Thermal Clip-Ons, Skip Light Effects With No Light, Far Light Fade Distance, 1x Sight Effect In Magnifier Mode, PiP Disabler Effects (advanced), PiP Disabler Eye Box (advanced). |
 | **02. Eye Box** | How big the eye box is and how forgiving your eye position is. |
 | **03-06. Scope** | Look (distortion, colour fringe, smear, shadow), Real Light (veil, rim arcs), Light Ghost, Dirt. |
 | **07-10. Red Dot** | The same for red dot and reflex sights. |
@@ -100,6 +100,10 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
   Sparkles inside the scope picture after aiming at a bright light also come from FuckTheseOptics. They are part of its picture, Scope Glassplay has no way to hide them.
 
 - **Works with [Re-Classic](https://github.com/ReplayDEVYT/CutContent).** With its Alpha Scope Glass on, the glass of a 1x sight is left out of the magnified picture; Scope Glassplay does this by itself, nothing to set.
+
+- **Works with [PiP Disabler](https://github.com/Fiodorwellfme/PiP-Disabler)** (2.1.0). On a scope it draws without the picture-in-picture view, the lens effects are drawn on its picture: dirt, ghosts, rim arcs, edge distortion and colour fringe. PiP Disabler's own zoom, vignette and reticle stay as they are. Nothing to set: it switches on by itself when PiP Disabler is installed. Its vignette is the only dark ring by default; **PiP Disabler Eye Box** (01. General, advanced) adds this mod's eye box shadow too. **PiP Disabler Effects** (01. General, advanced) turns the effects off there. Scopes PiP Disabler leaves alone, and red dot / reflex sights, get their effects as usual.
+
+  **PiP Disabler can cause excessive zoom when aiming down sights (ADS).** PiP Disabler calculates magnification using its own `Baseline FOV` setting. Scope Glassplay does not change that calculation. We reproduced the extra zoom on the HHS-1 at 3× with Scope Glassplay turned off.
 
 ## Install
 
