@@ -47,6 +47,7 @@ A BepInEx client mod for **SPT 4.1.6**.
 **Other**
 
 - **Far lights fade:** a light far away gives weaker ghosts, rim arcs and lit dirt (**Far Light Fade Distance**: full effect up to 12 m by default, none at twice that distance; 10-100 m).
+- **Bullet sparks don't flood the glass:** the sparks and impact flashes of your shots (the game's own and [HollywoodFX](https://github.com/SleepingPills/HollywoodFX)'s), and the short light a hit casts on the wall, count only a little for ghosts, dirt, veil and rim arcs, so shooting at something close no longer fills the scope with lit dirt. Lamps keep their effects and the sparks themselves still show (**Bullet Spark Light**). The puffs and bits a hit throws are not covered, so a little light from hits can still reach the dirt.
 - **Night vision and thermal scopes** are left untouched (can be turned off). A night vision / thermal **clip-on in front of a scope** (such as the SkeetIR with [Make Magnifier Great Again](https://github.com/alanyung-yl/MakeMagnifierGreatAgain)) has its own switch: by default the scope behind keeps its effects.
 - **Skip Light Effects With No Light** (on by default): with no bright light in view, the light effects are not drawn at all, which saves graphics card time.
 
@@ -80,13 +81,15 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 
 | Section | What is there |
 |---|---|
-| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Night Vision / Thermal Clip-Ons, Skip Light Effects With No Light, Far Light Fade Distance, 1x Sight Effect In Magnifier Mode, PiP Disabler Effects (advanced), PiP Disabler Eye Box (advanced). |
+| **01. General** | Enabled, **Overall Strength** (one slider for the whole look, scopes and red dots), Skip Night Vision And Thermal Scopes, Skip Night Vision / Thermal Clip-Ons, Skip Light Effects With No Light, Far Light Fade Distance, Bullet Spark Light, 1x Sight Effect In Magnifier Mode, PiP Disabler Effects (advanced), PiP Disabler Eye Box (advanced). |
 | **02. Eye Box** | How big the eye box is and how forgiving your eye position is. |
 | **03-06. Scope** | Look (distortion, colour fringe, smear, shadow), Real Light (veil, rim arcs), Light Ghost, Dirt. |
 | **07-10. Red Dot** | The same for red dot and reflex sights. |
 | **11-24. Dirt Layers** | Each of the seven dirt layers, for scopes and for red dots (advanced). |
 
 **Overall Strength** changes how strong the effects are, not how big: at 50 % a ghost is as big but half as bright. The **Dirt** sliders (Irregularity, Size, Blur, Opacity, Amount) multiply all seven dirt layers at once.
+
+**Bullet Spark Light** (0.35 by default) sets how much the sparks' light counts: 0 = none, 1 = like any other light. Its scale follows the Small Light Boost settings, which let even a little spark light count in full: with them at 1, 0.35 uses about 1.5 % of the sparks' light, 0.5 about 6 %, 0.75 about 32 %.
 
 ## Requirements
 
@@ -98,12 +101,15 @@ Press F12 for the BepInEx configuration manager. Tick **Advanced settings** at t
 - **Works with [FuckTheseOptics](https://github.com/SPT-FuckThisGame/SPT-FuckTheseOptics)**, including its Pixel-locked optics.
   With Pixel-locked optics on, a few scopes (mostly modded flip magnifiers) show leftovers of FuckTheseOptics' own scope picture: four white squares or a thin flickering ring at the edge of the lens while aiming, and a light arc in the lens after you stop aiming at a strong light. They come from FuckTheseOptics (they also show with Scope Glassplay turned off). Scope Glassplay hides them by itself whenever Pixel-locked optics are on; nothing to set.
   Sparkles inside the scope picture after aiming at a bright light also come from FuckTheseOptics. They are part of its picture, Scope Glassplay has no way to hide them.
+  With Pixel-locked optics on, a place counts as a light only if the scope's own picture of that moment shows it too, so the fading DLSS / TAA trail of a gunshot flash lights the dirt less.
+
+- **Works with [HollywoodFX](https://github.com/SleepingPills/HollywoodFX).** Its sparks and impact flashes are covered by **Bullet Spark Light** like the game's own.
 
 - **Works with [Re-Classic](https://github.com/ReplayDEVYT/CutContent).** With its Alpha Scope Glass on, the glass of a 1x sight is left out of the magnified picture; Scope Glassplay does this by itself, nothing to set.
 
 - **Works with [PiP Disabler](https://github.com/Fiodorwellfme/PiP-Disabler)** (2.1.0). On a scope it draws without the picture-in-picture view, the lens effects are drawn on its picture: dirt, ghosts, rim arcs, edge distortion and colour fringe. PiP Disabler's own zoom, vignette and reticle stay as they are. Nothing to set: it switches on by itself when PiP Disabler is installed. Its vignette is the only dark ring by default; **PiP Disabler Eye Box** (01. General, advanced) adds this mod's eye box shadow too. **PiP Disabler Effects** (01. General, advanced) turns the effects off there. Scopes PiP Disabler leaves alone, and red dot / reflex sights, get their effects as usual.
 
-  **PiP Disabler can cause excessive zoom when aiming down sights (ADS).** PiP Disabler calculates magnification using its own `Baseline FOV` setting. Scope Glassplay does not change that calculation. Tests resulting extra zoom on the HHS-1 at 3x with Scope Glassplay turned off.
+  **PiP Disabler can cause excessive zoom when aiming down sights (ADS).** PiP Disabler calculates magnification using its own `Baseline FOV` setting. Scope Glassplay does not change that calculation. We reproduced the extra zoom on the HHS-1 at 3× with Scope Glassplay turned off.
 
 ## Install
 
