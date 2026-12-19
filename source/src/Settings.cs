@@ -70,6 +70,11 @@ namespace ScopeLensEffects
         internal static ConfigEntry<float> FarLightFade;
         internal const string FarLightFadeKey = "Far Light Fade Distance (m)";
 
+#pragma warning disable CS0649
+        internal static ConfigEntry<float> SparkLight, SparkMargin;
+        internal static ConfigEntry<bool> LightBeforeDlss;
+#pragma warning restore CS0649
+
         internal const bool Release = true;
 
         internal static void Bind(ConfigFile config)
@@ -194,6 +199,9 @@ namespace ScopeLensEffects
 
             FarLightFade = config.Bind(general, FarLightFadeKey, 12f,
                 Describe("How far away (metres) a light still gives its full rim arcs, ghosts and lit dirt, on scopes and red dots. Further away they fade out evenly and are gone at twice this distance (12: full up to 12 m, half at 18 m, none from 24 m). The sky (sun, moon) always counts. The light itself is never dimmed.", 72, new AcceptableValueRange<float>(10f, 100f)));
+
+            SparkLight = hidden.Bind(general, "Bullet Spark Light", 0.35f,
+                Describe("How much the light of bullet sparks and flashes (the game's impact effect particles, HollywoodFX's included: sparks, impact flashes, tracer and burning bits) counts for the ghosts, veil, lit dirt, rim arcs and tube dashes, on scopes and red dots. Each spark is followed until it dies; the short light each hit switches on (lighting the wall it hit) counts the same way while it shines. On scopes the game's own muzzle flash light is also turned down this much in the scope picture (0 = off there, as with HollywoodFX, which replaces it). 0 = none of it, 1 = like any other light (off). The scale follows Small Light Boost, which makes even a little spark light count fully: with the boosts at 1 the share used is this value to the 4th power (0.35 = 1.5 %, 0.5 = 6 %, 0.75 = 32 %), with them at 0 it is this value as it is. Lamps keep their effects. The sparks themselves always show.", 71, new AcceptableValueRange<float>(0f, 1f)));
 
             ObjectiveMm = config.Bind(eye, "Objective Diameter (mm)", 24f,
                 Describe("Front lens size. With the current zoom it sets the exit pupil: higher zoom = smaller eye box.", 100, new AcceptableValueRange<float>(5f, 80f)));

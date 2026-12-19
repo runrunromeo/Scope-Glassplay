@@ -24,7 +24,49 @@ namespace ScopeLensEffects
         private static bool farOn;
 #pragma warning restore CS0414
 
-        private enum FarNote { NoDepth, NoDepthPip, ScopeWait, FtoNone, FtoSize, NativeNone, ScopeDepth, OnMain, OnFto, OnScope }
+        private enum FarNote { NoDepth, NoDepthPip, ScopeWait, FtoNone, FtoSize, NativeNone, ScopeDepth, OnMain, OnFto, OnScope, OnRaw, RawNone }
+
+        private static readonly int RawId = Shader.PropertyToID("_SgRaw"), RawInfoId = Shader.PropertyToID("_SgRawInfo"),
+            RawTempId = Shader.PropertyToID("_SgRawTemp");
+        private static RenderTexture scopeRaw;
+        private static int scopeRawFrame = -100;
+        private static bool farTempRaw;
+
+        private static bool RawWanted() =>
+            (Settings.LightBeforeDlss == null || Settings.LightBeforeDlss.Value) && FtoCompat.LockedThisFrame;
+
+        private static void RecordRawFto(CommandBuffer command, Renderer lens, RenderTexture target, int id)
+        {
+            if (!RawWanted()) return;
+            bool fresh = scopeRaw != null && scopeRaw.IsCreated() && Time.frameCount - scopeRawFrame <= 1 &&
+                scopeDistance != null && scopeRaw.width == scopeDistance.width && scopeRaw.height == scopeDistance.height;
+            if (!fresh)
+            {
+                if (FarNew(FarNote.RawNone, id))
+                    NoteFar($"lens '{lens.name}' with FuckTheseOptics: the scope camera's own picture not copied yet " +
+                        $"({(scopeRaw == null ? "none" : (Time.frameCount - scopeRawFrame) + " frames old")}): lights not checked against it this frame");
+                return;
+            }
+
+            var desc = new RenderTextureDescriptor(target.width, target.height, RenderTextureFormat.ARGBHalf, 0)
+            {
+                useMipMap = true,
+                autoGenerateMips = false,
+                sRGB = false,
+            };
+            command.GetTemporaryRT(RawTempId, desc, FilterMode.Trilinear);
+            farTempRaw = true;
+            command.SetRenderTarget(new RenderTargetIdentifier(RawTempId));
+            command.ClearRenderTarget(false, true, Color.clear);
+            command.SetGlobalTexture(FtoReticleBaseId, scopeRaw);
+            command.DrawRenderer(lens, material, 0, FtoReticlePass);
+            command.GenerateMips(new RenderTargetIdentifier(RawTempId));
+            command.SetGlobalTexture(RawId, new RenderTargetIdentifier(RawTempId));
+            command.SetGlobalVector(RawInfoId, new Vector4(1f, 0f, 0f, 0f));
+            if (FarNew(FarNote.OnRaw, id))
+                NoteFar($"lens '{lens.name}' with FuckTheseOptics: lights checked against the scope camera's own picture before TAA / DLSS " +
+                    $"({scopeRaw.width}x{scopeRaw.height}, laid like its picture): only light that is in it counts");
+        }
         private static readonly HashSet<long> notedFar = new HashSet<long>();
 
         private static bool FarNew(FarNote kind, int id) => notedFar.Count <= 60 && notedFar.Add((long)id * 16 + (int)kind);
@@ -44,6 +86,9 @@ namespace ScopeLensEffects
         {
             farOn = false;
             command.SetGlobalVector(FarFadeId, Vector4.zero);
+            command.SetGlobalVector(RawInfoId, Vector4.zero);
+
+            ClearSparks(command);
             if (farFailed || Settings.FarLightFade == null) return;
             try
             {
@@ -67,6 +112,7 @@ namespace ScopeLensEffects
                     }
                     mode = 2f;
                     if (FarNew(FarNote.OnMain, id)) what = $"{source}: distances from the camera '{camera.name}' depth ({camera.actualRenderingPath})";
+                    RecordSparksOnScreen(command, camera, target, noPipMesh != null ? "PiP Disabler view" : "red dot");
                 }
                 else
                 {
@@ -107,6 +153,10 @@ namespace ScopeLensEffects
                         command.SetGlobalVector(FtoModeId, new Vector4(1f, 0f, 0f, 0f));
                         command.SetGlobalTexture(FtoReticleBaseId, scopeDistance);
                         command.DrawRenderer(lens, material, 0, FtoReticlePass);
+
+                        RecordSparksFto(command, lens, target);
+
+                        RecordRawFto(command, lens, target, id);
                         command.SetGlobalVector(FtoParamsId, parameters);
                         mode = 1f;
                         if (FarNew(FarNote.OnFto, id))
@@ -134,6 +184,7 @@ namespace ScopeLensEffects
                         command.ClearRenderTarget(false, true, Color.clear);
                         command.SetGlobalTexture(CamTexId, Texture2D.whiteTexture);
                         for (int pass = 0; pass < passes; pass++) command.DrawRenderer(lens, nativeMaterial, 0, pass);
+                        RecordSparksThroughLens(command, lens, target, passes);
                         command.SetGlobalTexture(CamTexId, camTex);
                         command.SetGlobalTexture(FarBId, new RenderTargetIdentifier(FarBId));
                         mode = 0f;
@@ -162,8 +213,11 @@ namespace ScopeLensEffects
         {
             if (farTempA) command.ReleaseTemporaryRT(FarAId);
             if (farTempB) command.ReleaseTemporaryRT(FarBId);
-            farTempA = farTempB = false;
+            if (farTempRaw) command.ReleaseTemporaryRT(RawTempId);
+            farTempA = farTempB = farTempRaw = false;
             command.SetGlobalVector(FarFadeId, Vector4.zero);
+            command.SetGlobalVector(RawInfoId, Vector4.zero);
+            ReleaseSparks(command);
         }
 
         private static void EnsureFarMap(RenderTexture target)
@@ -184,6 +238,22 @@ namespace ScopeLensEffects
             if (farHooked) return;
             farHooked = true;
             Camera.onPreCull += FarPreCull;
+            Camera.onPreRender += FarPreRender;
+            Camera.onPostRender += MuzzleGlow.AfterRender;
+        }
+
+        private static bool sparkPending;
+        private static int sparkPendingW, sparkPendingH;
+
+        private static void FarPreRender(Camera camera)
+        {
+            if (!sparkPending || farFailed || camera == null || camera != retriceCamera || farBuffer == null) return;
+            sparkPending = false;
+            try
+            {
+                RecordScopeSparks(camera, sparkPendingW, sparkPendingH);
+            }
+            catch (Exception error) { Sparks.Fail(error); }
         }
 
         private static void FarPreCull(Camera camera)
@@ -200,7 +270,15 @@ namespace ScopeLensEffects
                     farCamera = camera;
                 }
                 farBuffer.Clear();
+                sparkPending = false;
                 if (material == null || !Plugin.On || Disabled || Time.frameCount - farWantedFrame > 2) return;
+
+                try
+                {
+                    if (Sparks.Wanted()) MuzzleGlow.Dim(camera, Sparks.Lever);
+                    else MuzzleGlow.Restore();
+                }
+                catch (Exception error) { MuzzleGlow.Restore(); Sparks.Fail(error); }
                 if (camera.actualRenderingPath != RenderingPath.DeferredShading && (camera.depthTextureMode & DepthTextureMode.Depth) == 0)
                 {
                     camera.depthTextureMode |= DepthTextureMode.Depth;
@@ -222,9 +300,32 @@ namespace ScopeLensEffects
                     scopeDistance.Create();
                 }
                 farBuffer.BeginSample(DistanceSample);
+
+                if (RawWanted())
+                {
+                    if (scopeRaw == null || scopeRaw.width != width || scopeRaw.height != height || !scopeRaw.IsCreated())
+                    {
+                        if (scopeRaw != null) { scopeRaw.Release(); Object.Destroy(scopeRaw); }
+                        scopeRaw = new RenderTexture(width, height, 0, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear)
+                        {
+                            name = "Scope Lens Scope Picture Before Upscaler",
+                            filterMode = FilterMode.Point,
+                            hideFlags = HideFlags.HideAndDontSave,
+                        };
+                        scopeRaw.Create();
+                    }
+                    farBuffer.Blit(BuiltinRenderTextureType.CameraTarget, scopeRaw);
+                    scopeRawFrame = Time.frameCount;
+                }
                 farBuffer.SetRenderTarget(scopeDistance);
                 farBuffer.SetGlobalVector(FarSizeId, new Vector4(1f / width, 1f / height, width, height));
                 farBuffer.DrawProcedural(Matrix4x4.identity, material, ScopeDistancePass, MeshTopology.Triangles, 3);
+
+                sparkScopeCount = 0;
+                sparkScopeAlive = 0;
+                sparkPending = Sparks.Wanted();
+                sparkPendingW = width;
+                sparkPendingH = height;
                 farBuffer.EndSample(DistanceSample);
                 scopeDistanceFrame = Time.frameCount;
             }
@@ -233,11 +334,15 @@ namespace ScopeLensEffects
 
         private static void ReleaseFarHook()
         {
-            if (farHooked) { Camera.onPreCull -= FarPreCull; farHooked = false; }
+            if (farHooked) { Camera.onPreCull -= FarPreCull; Camera.onPreRender -= FarPreRender; Camera.onPostRender -= MuzzleGlow.AfterRender; farHooked = false; }
+            MuzzleGlow.Clear();
+            sparkPending = false;
             if (farCamera != null && farBuffer != null) farCamera.RemoveCommandBuffer(CameraEvent.AfterEverything, farBuffer);
             farCamera = null;
             if (farBuffer != null) { farBuffer.Release(); farBuffer = null; }
             if (scopeDistance != null) { scopeDistance.Release(); Object.Destroy(scopeDistance); scopeDistance = null; }
+            if (scopeRaw != null) { scopeRaw.Release(); Object.Destroy(scopeRaw); scopeRaw = null; }
+            ReleaseScopeSparks();
             if (farMap != null) { farMap.Release(); Object.Destroy(farMap); farMap = null; }
         }
     }

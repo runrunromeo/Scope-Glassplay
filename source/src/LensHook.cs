@@ -106,8 +106,9 @@ namespace ScopeLensEffects
             for (int i = found + 1; i + 1 < code.Count && NightVisionField != null; i++)
             {
                 if (code[i].opcode != OpCodes.Ldarg_0 || !code[i + 1].LoadsField(NightVisionField)) continue;
-                int start = i;
-                while (code[start].labels.Count == 0 && start >= 3 && IsHookCall(code, start - 3)) start -= 3;
+                int start = i, length;
+
+                while (code[start].labels.Count == 0 && (length = OtherHookLength(code, start)) > 0) start -= length;
                 if (code[start].labels.Count == 0) continue;
                 if (stepEndMatched == 0) stepEnd = start;
                 stepEndMatched++;
@@ -180,6 +181,24 @@ namespace ScopeLensEffects
             ParameterInfo[] p = method.GetParameters();
             return p.Length == 2 && p[0].ParameterType == typeof(SSAAPropagator) && p[1].ParameterType == typeof(CommandBuffer);
         }
+
+        private static int OtherHookLength(List<CodeInstruction> code, int at)
+        {
+            int call = at - 1;
+            if (call < 1 || code[call].opcode != OpCodes.Call || code[call].labels.Count > 0) return 0;
+            if (!(code[call].operand is MethodInfo method) || !method.IsStatic || method.ReturnType != typeof(void)) return 0;
+            ParameterInfo[] p = method.GetParameters();
+            if (p.Length < 1 || p.Length > 4 || p[0].ParameterType != typeof(SSAAPropagator) || call - p.Length < 0) return 0;
+            int first = call - p.Length;
+            if (code[first].opcode != OpCodes.Ldarg_0) return 0;
+            for (int k = first + 1; k < call; k++)
+                if (!IsArgLoad(code[k].opcode) || code[k].labels.Count > 0) return 0;
+            return p.Length + 1;
+        }
+
+        private static bool IsArgLoad(OpCode op) =>
+            op == OpCodes.Ldarg_0 || op == OpCodes.Ldarg_1 || op == OpCodes.Ldarg_2 || op == OpCodes.Ldarg_3 ||
+            op == OpCodes.Ldarg_S || op == OpCodes.Ldarg;
 
         public static void AfterOpticStep(SSAAPropagator instance, CommandBuffer external)
         {

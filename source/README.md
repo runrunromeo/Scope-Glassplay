@@ -34,6 +34,8 @@ folder here before building.
 | `src/LensEffect.Steady.cs` | Light Steadying Time: the light effects follow a light's brightness smoothly. |
 | `src/LensEffect.LightSkip.cs` | Skip Light Effects With No Light. |
 | `src/PiPDisablerCompat.cs` | Works with PiP Disabler: the effects on the scope picture it draws without picture-in-picture. |
+| `src/LensEffect.Sparks.cs` | Bullet Spark Light: follows the sparks and impact flashes of shots (and the light a hit casts) so their light counts only as much as set. |
+| `src/LensEffect.MuzzleLight.cs` | Bullet Spark Light on scopes: the game's own muzzle flash light, turned down in the scope picture only. |
 | `src/Settings.cs` | All effect settings (bound to a file that is never written). |
 | `src/ReleaseMenu.cs` | The F12 menu (24 sections) and how it feeds the effect settings (Overall Strength, Dirt %). |
 | `src/ReleaseDefaults.cs` | The default look. |

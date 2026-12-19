@@ -4,7 +4,7 @@
     <TargetFramework>net472</TargetFramework>
     <AssemblyName>ScopeGlassplay</AssemblyName>
     <RootNamespace>ScopeLensEffects</RootNamespace>
-    <Version>1.2.4</Version>
+    <Version>1.2.5</Version>
     <Product>Scope Glassplay</Product>
     <Description>Lens effects for scopes and red dot / reflex sights.</Description>
     <DefineConstants>$(DefineConstants);PUBLIC_RELEASE</DefineConstants>
@@ -33,6 +33,7 @@
     <Reference Include="UnityEngine" HintPath="$(ManagedDir)\UnityEngine.dll" Private="false" />
     <Reference Include="UnityEngine.CoreModule" HintPath="$(ManagedDir)\UnityEngine.CoreModule.dll" Private="false" />
     <Reference Include="UnityEngine.AssetBundleModule" HintPath="$(ManagedDir)\UnityEngine.AssetBundleModule.dll" Private="false" />
+    <Reference Include="UnityEngine.ParticleSystemModule" HintPath="$(ManagedDir)\UnityEngine.ParticleSystemModule.dll" Private="false" />
     <Reference Include="Assembly-CSharp" HintPath="$(ManagedDir)\Assembly-CSharp.dll" Private="false" />
     <Reference Include="Comfort" HintPath="$(ManagedDir)\Comfort.dll" Private="false" />
     <Reference Include="Unity.Postprocessing.Runtime" HintPath="$(ManagedDir)\Unity.Postprocessing.Runtime.dll" Private="false" />

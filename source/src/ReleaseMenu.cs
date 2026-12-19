@@ -36,6 +36,7 @@ namespace ScopeLensEffects
             ["Light Ghost Small Light Boost"] = "Makes the ghosts of small bright lights (a flashlight further away) brighter so they stand out, not only big lamps' ghosts. All three ghosts. 0 = off. Higher = brighter ghosts for small lights (up to 16 times at 1); big lights' ghosts stay the same. If faint things such as a lit reticle start to ghost, lower this or raise Light Minimum Brightness.",
             ["Ghosts Hidden In Shadow"] = "How much all ghosts fade where the scope picture is dark (the dark ring when your eye is off centre). 1 = no ghost inside the dark ring, 0 = ghosts keep their brightness there.",
             ["Light Steadying Time"] = "How long (seconds) the dirt, ghosts, rim arcs and veil take to follow a light getting brighter or dimmer. Stops them flickering when a small far light flickers (behind the reticle, hand sway). A light coming into view fades its effects in over about this time. 0 = follow every frame.",
+            ["Bullet Spark Light"] = "How much the light of bullet sparks and impact flashes (the game's own and HollywoodFX's) counts for the ghosts, veil, lit dirt and rim arcs, on scopes and red dots. Each spark is followed until it is gone; the short light a hit casts on the wall counts the same way while it shines, and on scopes the game's own muzzle flash light is turned down too. Lamps keep their effects and the sparks themselves always show. 0 = none of it, 1 = like any other light. The scale follows the Small Light Boost settings, which let even a little spark light count in full: with them at 1, 0.35 uses about 1.5 % of the sparks' light, 0.5 about 6 %, 0.75 about 32 %. The puffs and bits a hit throws are not covered, so a little light from hits can still reach the dirt.",
             ["Light Minimum Brightness"] ="Absolute brightness something must reach to count as a light (ghosts, dirt, veil, rim arcs). Stops the lit reticle and laser from ghosting in dark rooms. Raise if extra reticles show in the dark; lower if real lamps stop making ghosts.",
         };
 
@@ -58,6 +59,8 @@ namespace ScopeLensEffects
             Add(shown, inner, s, "1. General", Settings.SkipDigitalClipOnKey, false);
             Add(shown, inner, s, "1. General", "Skip Light Effects With No Light", false);
             Add(shown, inner, s, "1. General", Settings.FarLightFadeKey, false);
+
+            Add(shown, inner, s, "1. General", "Bullet Spark Light", false);
             Add(shown, inner, s, "9. Red Dot / Reflex", Settings.BesideScopeKey, false);
             s = "02. Eye Box";
             Add(shown, inner, s, "2. Eye Box", "Objective Diameter (mm)", false);

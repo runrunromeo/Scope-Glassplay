@@ -44,7 +44,10 @@ namespace ScopeLensEffects
                 WriteLightCheck();
             }
 
-            if (lightWaiting[slot] > 0 && now - lightAskedAt[slot] > LightRetry) lightWaiting[slot] = 0;
+            if (lightWaiting[slot] > 0 && now - lightAskedAt[slot] > LightRetry)
+            {
+                lightWaiting[slot] = 0;
+            }
             if (lightWaiting[slot] < LightMaxWaiting && bright != null && SystemInfo.supportsAsyncGPUReadback)
             {
                 lightWaiting[slot]++;

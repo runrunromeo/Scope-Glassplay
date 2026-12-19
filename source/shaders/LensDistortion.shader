@@ -142,6 +142,27 @@ Shader "ScopeLensEffects/LensDistortion"
             return 1.0 - saturate((d - _FarFade.y) / max(_FarFade.y, 0.01));
         }
 
+        float4 _SgSparkInfo;
+        sampler2D _SgSparkMap, _SgFarB;
+
+        sampler2D _SgRaw;
+        float4 _SgRawInfo;
+
+        float2 CoverLive(float2 pixel)
+        {
+            if (_SgSparkInfo.x < 0.5 || _SgSparkInfo.z < 0.5) return float2(0.0, 0.0);
+            float2 uv = pixel * _ScopeLensCopy_TexelSize.xy;
+            float2 c = tex2Dlod(_SgSparkMap, float4(uv, 0, 0)).rg;
+            if (_SgSparkInfo.z < 1.5)
+            {
+                float2 b = tex2Dlod(_SgFarB, float4(uv, 0, 0)).rg;
+                c = float2(b.x > 1e-3 ? c.x / b.x : 0.0, b.y > 1e-3 ? c.y / b.y : 0.0);
+            }
+            if (_SgSparkInfo.w < 0.5) c.y = 0.0;
+            return saturate(c / 64.0);
+        }
+        float DebrisAt(float2 pixel) { return CoverLive(pixel).y; }
+
         float EyeMetres(float2 uv)
         {
             float raw = SAMPLE_DEPTH_TEXTURE_LOD(_CameraDepthTexture, float4(uv, 0, 0));
@@ -287,6 +308,23 @@ Shader "ScopeLensEffects/LensDistortion"
                 float r = sqrt((i + 0.5) / 13.0) * 0.75;
                 float a = i * 2.3999632;
                 mean += FetchLod(pixel, p, float2(cos(a), sin(a)) * r, toPixel, lod).rgb;
+            }
+            return max(dot(mean / 13.0, float3(0.2126, 0.7152, 0.0722)), 0.004);
+        }
+
+        float AverageRaw(float2 pixel, float2 p, float2x2 toPixel, float coarse)
+        {
+            float lod = max(coarse - 0.5, 0.0);
+            float3 mean = 0;
+            [unroll] for (int i = 0; i < 13; i++)
+            {
+                float r = sqrt((i + 0.5) / 13.0) * 0.75;
+                float a = i * 2.3999632;
+                float2 there = float2(cos(a), sin(a)) * r;
+                float2 px = LensToPixel(pixel, p, there, toPixel);
+                float3 v = tex2Dlod(_SgRaw, float4(px * _ScopeLensCopy_TexelSize.xy, 0, lod)).rgb;
+                if (_FtoClip.x > 1.5) v *= FtoInside(ToP(there), toPixel);
+                mean += v;
             }
             return max(dot(mean / 13.0, float3(0.2126, 0.7152, 0.0722)), 0.004);
         }
@@ -535,6 +573,8 @@ Shader "ScopeLensEffects/LensDistortion"
             float now = dot(tex2Dlod(_ScopeLensSteadyNow, float4(uv, 0, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
             float held = tex2Dlod(_ScopeLensSteadyHeld, float4(uv, 0, 0)).r;
             float gain = now > 1e-9 ? clamp(held / now, 0.0, _Steady.w) : 1.0;
+
+            if (_SgSparkInfo.w > 1.5) gain = lerp(gain, min(gain, 1.0), DebrisAt(pixel));
             if (_Steady.z > 0.0)
             {
                 float t = saturate(log2(max(held, 1e-12) / _Steady.y) / max(log2(_Steady.z / _Steady.y), 1e-3));
@@ -595,7 +635,28 @@ Shader "ScopeLensEffects/LensDistortion"
 
             lights *= FtoInside(i.lens, toPixel);
 
+            if (_SgRawInfo.x > 0.5)
+            {
+                float tRaw = max(_Ghost.w * AverageRaw(pixel, p, toPixel, coarse), 1e-3);
+                float2 ruv = pixel * _ScopeLensCopy_TexelSize.xy, rt = _ScopeLensCopy_TexelSize.xy;
+                float rawLum = 0.0;
+                [unroll] for (int k = 0; k < 5; k++)
+                {
+                    float2 o = k == 0 ? float2(0, 0) : k == 1 ? float2(1, 0) : k == 2 ? float2(-1, 0) : k == 3 ? float2(0, 1) : float2(0, -1);
+                    rawLum = max(rawLum, dot(tex2Dlod(_SgRaw, float4(ruv + o * rt, 0, 0)).rgb, float3(0.2126, 0.7152, 0.0722)));
+                }
+                lights *= smoothstep(0.5, 1.0, rawLum / tRaw);
+            }
+
             lights *= FarFadeAt(pixel);
+
+            if (_SgSparkInfo.x > 0.5)
+            {
+
+                float2 cover = CoverLive(pixel);
+                float wipe = _SgSparkInfo.w > 0.5 && _SgSparkInfo.w < 1.5 ? max(cover.x, cover.y) : cover.x;
+                lights *= lerp(1.0, saturate(_SgSparkInfo.y), wipe);
+            }
 
             if (_Steady.x > 0.5) lights *= SteadyGain(i.pos.xy);
             return lights;
@@ -952,7 +1013,8 @@ Shader "ScopeLensEffects/LensDistortion"
                     colour = lerp(colour, float3(4.0, 4.0, 0.0), 1.0 - smoothstep(0.012, 0.012 + stroke, length(p)));
 
                     colour = lerp(colour, float3(4.0, 4.0, 4.0), 1.0 - smoothstep(0.0, stroke, abs(gra - ArcRimAt(adir))));
-                    if (_Vig.x > 0.0)
+
+                    if (_Vig.x > 0.0 && _Vig.y > 0.0)
                     {
                         float open = GameShadowOpen(pixel, p, p, toPixel);
                         float fw = max(fwidth(open), 1e-4);
@@ -1803,7 +1865,21 @@ Shader "ScopeLensEffects/LensDistortion"
                 float2 uv = i.pos.xy * _LightLevel.zw;
                 float now = dot(tex2Dlod(_ScopeLensSteadyNow, float4(uv, 0, 0)).rgb, float3(0.2126, 0.7152, 0.0722));
                 float prev = tex2Dlod(_ScopeLensSteadyPrev, float4(uv, 0, 0)).r;
-                return float4(lerp(prev, now, saturate(_SteadyBlend)), 0, 0, 1);
+                float blend = saturate(_SteadyBlend);
+
+                if (_SgSparkInfo.x > 0.5 && blend < 0.999)
+                {
+                    float covered = 0.0;
+                    [unroll] for (int y = 0; y < 4; y++)
+                        [unroll] for (int x = 0; x < 4; x++)
+                        {
+                            float2 at = (i.pos.xy + (float2(x, y) - 1.5) * 0.25) * _LightLevel.zw;
+                            float2 c = CoverLive(at / _ScopeLensCopy_TexelSize.xy);
+                            covered = max(covered, max(c.x, _SgSparkInfo.w > 1.5 ? c.y : 0.0));
+                        }
+                    blend *= 1.0 - covered;
+                }
+                return float4(lerp(prev, now, blend), 0, 0, 1);
             }
             ENDCG
         }
@@ -1965,7 +2041,7 @@ Shader "ScopeLensEffects/LensDistortion"
             #pragma vertex vert
             #pragma fragment fragFar
 
-            sampler2D _SgFarA, _SgFarB;
+            sampler2D _SgFarA;
             float4 _SgFarMode;
 
             float FarRaw(float2 uv)
@@ -2037,6 +2113,60 @@ Shader "ScopeLensEffects/LensDistortion"
             {
                 float d = EyeMetres(i.pos.xy * _SgFarSize.xy);
                 return float4(d, d, d, 1);
+            }
+            ENDCG
+        }
+
+        Pass
+        {
+            Cull Off
+            ZWrite Off
+            ZTest Always
+            BlendOp Max
+            Blend One One
+
+            CGPROGRAM
+            #pragma vertex vertSpark
+            #pragma fragment fragSpark
+
+            float4 _SgSparkSize;
+
+            struct appSpark { float4 vertex : POSITION; float4 shape : TEXCOORD0; float4 depth : TEXCOORD1; };
+            struct v2fSpark { float4 pos : SV_POSITION; float4 shape : TEXCOORD0; float4 depth : TEXCOORD1; };
+
+            v2fSpark vertSpark(appSpark v)
+            {
+                v2fSpark o;
+                float2 c = v.vertex.xy;
+
+                #if UNITY_UV_STARTS_AT_TOP
+                c.y = -c.y;
+                #endif
+                o.pos = float4(c, 0.5, 1.0);
+                o.shape = v.shape;
+                o.depth = v.depth;
+                return o;
+            }
+
+            float4 fragSpark(v2fSpark i) : SV_Target
+            {
+                if (i.shape.w < 0.0)
+                {
+                    float at = EyeMetres(i.pos.xy * _SgSparkSize.xy);
+                    if (!(at > 0.0)) return float4(0, 0, 0, 0);
+                    float3 offset = float3(i.shape.xy * at, at) - float3(i.depth.zw, i.depth.x);
+
+                    float lit = (1.0 - smoothstep(0.9, 1.0, length(offset) / max(i.shape.z, 1e-3))) * 64.0 * saturate(i.depth.y);
+                    return float4(lit, 0, lit, lit);
+                }
+                float d = length(float2(max(abs(i.shape.x) - i.shape.z, 0.0), i.shape.y));
+                float m = 1.0 - smoothstep(i.shape.w, 1.0, d);
+                float seen = EyeMetres(i.pos.xy * _SgSparkSize.xy);
+                if (seen > 0.0 && seen < i.depth.x - i.depth.y) m = 0.0;
+
+                m *= 64.0 * saturate(i.depth.z);
+
+                return i.depth.w > 0.5 ? float4(0, m, m, m) : float4(m, 0, m, m);
             }
             ENDCG
         }

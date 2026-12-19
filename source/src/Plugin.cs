@@ -14,7 +14,7 @@ namespace ScopeLensEffects
     {
         public const string Guid = "com.runrunromeo.scopeglassplay";
         public const string Name = "Scope Glassplay";
-        public const string Version = "1.2.4";
+        public const string Version = "1.2.5";
         internal const string DevGuid = "scopeglassplay.dev.spt416";
 
         internal static ManualLogSource Log;
@@ -58,6 +58,9 @@ namespace ScopeLensEffects
             Settings.Bind(Config);
             harmony = new Harmony(Guid);
             PiPDisablerCompat.Initialize(Config, harmony);
+
+            try { LensEffect.Sparks.Install(new Harmony(Guid + ".sparks")); }
+            catch (Exception error) { Log.LogWarning("[ScopeLens][sparks] the impact effects hook failed: " + error.Message + ": Bullet Spark Light does nothing"); }
             try
             {
                 LensHook.Install(harmony);

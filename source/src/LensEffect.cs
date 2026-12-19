@@ -1136,6 +1136,7 @@ namespace ScopeLensEffects
                 Plugin.Log.LogWarning("[ScopeLens] game shadow readback failed: " + error.Message);
             }
         }
+
         private static void EnsureVignette(RenderTexture target)
         {
             int halfW = Mathf.Max(1, target.width / 2), halfH = Mathf.Max(1, target.height / 2);

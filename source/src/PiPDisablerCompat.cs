@@ -85,7 +85,7 @@ namespace ScopeLensEffects
         internal static void Initialize(ConfigFile config, Harmony harmony)
         {
             effects = ReleaseMenu.Toggle(config, "01. General", "PiP Disabler Effects", true,
-                "Only with PiP Disabler installed: on a scope it draws without the picture-in-picture view, the lens effects are drawn on its picture too. Off: no effects there (PiP Disabler's own zoom, vignette and reticle stay).", false);
+                "Only with PiP Disabler installed: on a scope it draws without the picture-in-picture view, the lens effects are drawn on its picture too. Off: no effects there (PiP Disabler's own zoom, vignette and reticle stay).", true);
             eyeBox = ReleaseMenu.Toggle(config, "01. General", "PiP Disabler Eye Box", false,
                 "Only with PiP Disabler installed: also draw this mod's eye box shadow on its picture. Off: PiP Disabler's own vignette alone, so there is no second dark ring.", true);
             if (!Chainloader.PluginInfos.TryGetValue(Id, out PluginInfo info) || info.Instance == null)
