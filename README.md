@@ -110,6 +110,8 @@ CAUTION: [Re-Classic](https://github.com/ReplayDEVYT/CutContent)(1.3.1) and [Fuc
 
 - **Works with [HollywoodFX](https://github.com/SleepingPills/HollywoodFX).** Its sparks and impact flashes are covered by **Bullet Spark Light** like the game's own.
 
+- **Works with [SPT-Red-Dot-Tweaker](https://github.com/space-commits/SPT-Red-Dot-Tweaker).** When its Dot Scale makes the dot smaller or bigger, the red dot glare and dirt keep the sight's own size.
+
   **PiP Disabler can cause excessive zoom when aiming down sights.** It calculates magnification using its own Baseline FOV setting. Scope Glassplay does not change that calculation. Tests resulting extra zoom on the HHS-1 at 3x with Scope Glassplay turned off.
 
 ## Install
