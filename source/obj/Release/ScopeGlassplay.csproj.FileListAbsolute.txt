@@ -1,0 +1,7 @@
+C:\Users\charl\AppData\Local\Temp\claude\s\799959948997\scratchpad\export-1.2.6-bin\ScopeGlassplay.dll
+C:\Users\charl\AppData\Local\Temp\claude\s\799959948997\scratchpad\export-1.2.6\obj\Release\ScopeGlassplay.csproj.AssemblyReference.cache
+C:\Users\charl\AppData\Local\Temp\claude\s\799959948997\scratchpad\export-1.2.6\obj\Release\ScopeGlassplay.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\charl\AppData\Local\Temp\claude\s\799959948997\scratchpad\export-1.2.6\obj\Release\ScopeGlassplay.AssemblyInfoInputs.cache
+C:\Users\charl\AppData\Local\Temp\claude\s\799959948997\scratchpad\export-1.2.6\obj\Release\ScopeGlassplay.AssemblyInfo.cs
+C:\Users\charl\AppData\Local\Temp\claude\s\799959948997\scratchpad\export-1.2.6\obj\Release\ScopeGlassplay.csproj.CoreCompileInputs.cache
+C:\Users\charl\AppData\Local\Temp\claude\s\799959948997\scratchpad\export-1.2.6\obj\Release\ScopeGlassplay.dll

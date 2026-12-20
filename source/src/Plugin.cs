@@ -14,7 +14,7 @@ namespace ScopeLensEffects
     {
         public const string Guid = "com.runrunromeo.scopeglassplay";
         public const string Name = "Scope Glassplay";
-        public const string Version = "1.2.5";
+        public const string Version = "1.2.6";
         internal const string DevGuid = "scopeglassplay.dev.spt416";
 
         internal static ManualLogSource Log;
@@ -61,6 +61,9 @@ namespace ScopeLensEffects
 
             try { LensEffect.Sparks.Install(new Harmony(Guid + ".sparks")); }
             catch (Exception error) { Log.LogWarning("[ScopeLens][sparks] the impact effects hook failed: " + error.Message + ": Bullet Spark Light does nothing"); }
+
+            try { LensEffect.InstallGlassScale(new Harmony(Guid + ".glassscale")); }
+            catch (Exception error) { Log.LogWarning("[ScopeLens][red dot] the red dot sight size hook failed: " + error.Message + ": a red dot scaled by another mod gets its effects at that size"); }
             try
             {
                 LensHook.Install(harmony);

@@ -1,0 +1,54 @@
+{
+  "version": 3,
+  "targets": {
+    ".NETFramework,Version=v4.7.2": {}
+  },
+  "libraries": {},
+  "projectFileDependencyGroups": {
+    ".NETFramework,Version=v4.7.2": []
+  },
+  "packageFolders": {
+    "C:\\SPTarkov 4.1.6\\Development\\ScopeLensEffects-SPT416\\work\\dotnet-home\\.nuget\\packages\\": {}
+  },
+  "project": {
+    "version": "1.2.6",
+    "restore": {
+      "projectUniqueName": "C:\\Users\\charl\\AppData\\Local\\Temp\\claude\\s\\799959948997\\scratchpad\\export-1.2.6\\ScopeGlassplay.csproj",
+      "projectName": "ScopeGlassplay",
+      "projectPath": "C:\\Users\\charl\\AppData\\Local\\Temp\\claude\\s\\799959948997\\scratchpad\\export-1.2.6\\ScopeGlassplay.csproj",
+      "packagesPath": "C:\\SPTarkov 4.1.6\\Development\\ScopeLensEffects-SPT416\\work\\dotnet-home\\.nuget\\packages\\",
+      "outputPath": "C:\\Users\\charl\\AppData\\Local\\Temp\\claude\\s\\799959948997\\scratchpad\\export-1.2.6\\obj\\",
+      "projectStyle": "PackageReference",
+      "configFilePaths": [
+        "C:\\Users\\charl\\AppData\\Local\\Temp\\claude\\s\\799959948997\\scratchpad\\export-1.2.6\\NuGet.Config",
+        "C:\\Users\\charl\\AppData\\Local\\Temp\\NuGet.Config",
+        "C:\\Users\\charl\\AppData\\Roaming\\NuGet\\NuGet.Config"
+      ],
+      "originalTargetFrameworks": [
+        "net472"
+      ],
+      "frameworks": {
+        "net472": {
+          "targetAlias": "net472",
+          "projectReferences": {}
+        }
+      },
+      "warningProperties": {
+        "warnAsError": [
+          "NU1605"
+        ]
+      },
+      "restoreAuditProperties": {
+        "enableAudit": "false",
+        "auditLevel": "low",
+        "auditMode": "direct"
+      }
+    },
+    "frameworks": {
+      "net472": {
+        "targetAlias": "net472",
+        "runtimeIdentifierGraphPath": "C:\\Program Files\\Unity\\Hub\\Editor\\6000.6.4f1\\Editor\\Data\\DotNetSdk\\sdk\\8.0.318\\RuntimeIdentifierGraph.json"
+      }
+    }
+  }
+}

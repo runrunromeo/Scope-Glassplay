@@ -237,7 +237,7 @@ namespace ScopeLensEffects
                 ScopePrefabCache inner = glass.GetComponentInParent<ScopePrefabCache>();
                 Transform above = inner != null ? inner.transform.parent : null;
                 ScopePrefabCache outer = above != null ? above.GetComponentInParent<ScopePrefabCache>() : null;
-                if (outer != null && glass.bounds.size.magnitude < TinyGlass) roots.Add(outer.transform);
+                if (outer != null && GlassBounds(glass).size.magnitude < TinyGlass) roots.Add(outer.transform);
                 foreach (Transform root in roots)
                     foreach (Renderer r in root.GetComponentsInChildren<Renderer>(true))
                     {
@@ -689,7 +689,8 @@ namespace ScopeLensEffects
                 command.DrawMesh(noPipMesh, lens.localToWorldMatrix, material, 0, pass);
                 return;
             }
-            command.DrawRenderer(lens, material, 0, pass);
+
+            DrawGlass(command, lens, material, pass);
         }
 
         private static readonly int PowFromAlphaId = Shader.PropertyToID("_SgPowFromAlpha");
@@ -1239,7 +1240,7 @@ namespace ScopeLensEffects
 
         private static float LensPixels(Renderer lens, Camera camera, RenderTexture target)
         {
-            Matrix4x4 m = lens.localToWorldMatrix;
+            Matrix4x4 m = GlassMatrix(lens);
             Vector3 c = camera.WorldToViewportPoint(m.MultiplyPoint3x4(center));
             Vector3 a = camera.WorldToViewportPoint(m.MultiplyPoint3x4(center + axisU * radius));
             Vector3 b = camera.WorldToViewportPoint(m.MultiplyPoint3x4(center + axisV * radius));
@@ -2045,7 +2046,8 @@ namespace ScopeLensEffects
             visibleSeenProps = visibleSeenProps ?? new MaterialPropertyBlock();
 
             Vector3 normalOS = Vector3.Cross(dotAxisU, dotAxisV);
-            float radiusWS = lens.localToWorldMatrix.MultiplyVector(dotAxisU * dotRadius).magnitude;
+            Matrix4x4 glassToWorld = GlassMatrix(lens);
+            float radiusWS = glassToWorld.MultiplyVector(dotAxisU * dotRadius).magnitude;
             foreach (MaterialPropertyBlock props in new[] { visibleShapeProps, visibleSeenProps })
             {
                 props.SetVector(VisCentreId, dotCenter);
@@ -2055,7 +2057,7 @@ namespace ScopeLensEffects
             }
             visibleShapeProps.SetTexture(ShapeSrcId, parallaxShape);
             visibleSeenProps.SetTexture(ShapeSrcId, parallaxSeen);
-            command.SetGlobalMatrix(GlassToWorldId, lens.localToWorldMatrix);
+            command.SetGlobalMatrix(GlassToWorldId, glassToWorld);
             command.SetGlobalTexture(DotDepthTexId, new RenderTargetIdentifier(DotDepthId));
             Mesh quad = StripQuad();
             command.SetRenderTarget(new RenderTargetIdentifier(visibleShape));
@@ -2069,7 +2071,7 @@ namespace ScopeLensEffects
 
         private static Vector3 EyeInLens(Renderer lens, Camera camera)
         {
-            Vector3 os = lens.worldToLocalMatrix.MultiplyPoint3x4(camera.transform.position) - dotCenter;
+            Vector3 os = GlassMatrix(lens).inverse.MultiplyPoint3x4(camera.transform.position) - dotCenter;
             Vector3 normal = Vector3.Cross(dotAxisU, dotAxisV);
             float r = Mathf.Max(dotRadius, 1e-6f);
             return new Vector3(Vector3.Dot(os, dotAxisU) / r, Vector3.Dot(os, dotAxisV) / r, Vector3.Dot(os, normal) / r);
@@ -2605,17 +2607,17 @@ namespace ScopeLensEffects
 
         private static Renderer WindowGlassFor(Renderer glass, Camera camera)
         {
-            if (glass == null || camera == null || glass.bounds.size.magnitude >= TinyGlass) return glass;
+            if (glass == null || camera == null || GlassBounds(glass).size.magnitude >= TinyGlass) return glass;
             if (windowGlass.TryGetValue(glass, out Renderer known)) return known != null ? known : glass;
             Renderer best = null;
             float bestDistance = float.MaxValue;
             foreach (Renderer candidate in WindowCandidates(glass))
             {
-                float distance = Vector3.Distance(camera.transform.position, candidate.bounds.center);
+                float distance = Vector3.Distance(camera.transform.position, GlassBounds(candidate).center);
                 if (distance < bestDistance) { bestDistance = distance; best = candidate; }
             }
             windowGlass[glass] = best;
-            Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{glass.name}' is a tiny stand-in ({glass.bounds.size.magnitude * 1000f:0.000} mm): " +
+            Plugin.Log.LogInfo($"[ScopeLens][red dot] glass '{glass.name}' is a tiny stand-in ({GlassBounds(glass).size.magnitude * 1000f:0.000} mm): " +
                 (best != null ? $"effects drawn on the sight's own glass '{best.name}' instead" : "no glass found around it, left as it is"));
             return best != null ? best : glass;
         }
@@ -2641,7 +2643,7 @@ namespace ScopeLensEffects
                     Vector3 s = filter.sharedMesh.bounds.size;
                     float[] sides = { s.x, s.y, s.z };
                     Array.Sort(sides);
-                    if (sides[0] > 0.25f * sides[1] || candidate.bounds.size.magnitude < 0.008f) continue;
+                    if (sides[0] > 0.25f * sides[1] || GlassBounds(candidate).size.magnitude < 0.008f) continue;
                     list.Add(candidate);
                 }
             }
@@ -2655,7 +2657,7 @@ namespace ScopeLensEffects
         private static float WindowHalfSide(Renderer glass)
         {
             if (glass == null) return 0f;
-            if (glass.bounds.size.magnitude >= TinyGlass) return HalfSide(glass);
+            if (GlassBounds(glass).size.magnitude >= TinyGlass) return HalfSide(glass);
             float best = 0f;
             foreach (Renderer candidate in WindowCandidates(glass)) best = Mathf.Max(best, HalfSide(candidate));
             return best;
@@ -2681,7 +2683,7 @@ namespace ScopeLensEffects
             Camera camera = LensHook.Camera(ssaa);
             Renderer lens = LensHook.Lens(ssaa), dot = LensHook.Collimator(ssaa);
             if (camera == null || lens == null || dot == null || IsStaleGlass(dot)) return false;
-            Vector3 d = camera.WorldToViewportPoint(dot.bounds.center), l = camera.WorldToViewportPoint(lens.bounds.center);
+            Vector3 d = camera.WorldToViewportPoint(GlassBounds(dot).center), l = camera.WorldToViewportPoint(lens.bounds.center);
             if (d.z <= 0f) return false;
             float dotOff = new Vector2(d.x - 0.5f, d.y - 0.5f).magnitude;
             float lensOff = l.z > 0f ? new Vector2(l.x - 0.5f, l.y - 0.5f).magnitude : float.MaxValue;
@@ -2997,7 +2999,7 @@ namespace ScopeLensEffects
         {
             MeshFilter filter = r.GetComponent<MeshFilter>();
             Vector3 local = filter != null && filter.sharedMesh != null ? filter.sharedMesh.bounds.center : Vector3.zero;
-            return r.transform.TransformPoint(local);
+            return GlassMatrix(r).MultiplyPoint3x4(local);
         }
 
         private static readonly HashSet<string> notedSlotDot = new HashSet<string>();
@@ -3048,7 +3050,7 @@ namespace ScopeLensEffects
         {
             MeshFilter filter = glass.GetComponent<MeshFilter>();
             if (filter == null || filter.sharedMesh == null) return 0f;
-            Vector3 e = Vector3.Scale(filter.sharedMesh.bounds.extents, glass.transform.lossyScale);
+            Vector3 e = Vector3.Scale(filter.sharedMesh.bounds.extents, GlassLossyScale(glass));
             return Mathf.Max(Mathf.Abs(e.x), Mathf.Abs(e.y), Mathf.Abs(e.z));
         }
 
@@ -3175,8 +3177,9 @@ namespace ScopeLensEffects
         private static void FollowGlass(Renderer standIn, Renderer glass)
         {
             Transform t = standIn.transform, g = glass.transform;
-            t.SetPositionAndRotation(g.position, g.rotation);
-            Vector3 s = g.lossyScale, p = t.parent != null ? t.parent.lossyScale : Vector3.one;
+
+            t.SetPositionAndRotation(GlassMatrix(glass).MultiplyPoint3x4(Vector3.zero), g.rotation);
+            Vector3 s = GlassLossyScale(glass), p = t.parent != null ? t.parent.lossyScale : Vector3.one;
             t.localScale = new Vector3(Mathf.Abs(p.x) > 1e-6f ? s.x / p.x : s.x, Mathf.Abs(p.y) > 1e-6f ? s.y / p.y : s.y, Mathf.Abs(p.z) > 1e-6f ? s.z / p.z : s.z);
         }
 
@@ -3225,7 +3228,7 @@ namespace ScopeLensEffects
                 Renderer glass = lens;
                 command.SetRenderTarget(shapeTexture);
                 command.ClearRenderTarget(false, true, Color.clear);
-                command.DrawRenderer(lens, material, 0, ShapeMaskPass);
+                DrawGlass(command, lens, material, ShapeMaskPass);
                 command.RequestAsyncReadback(shapeTexture, 0, TextureFormat.RGBAFloat, request => OnShapeReadback(request, glass, false));
             }
 
@@ -3286,7 +3289,7 @@ namespace ScopeLensEffects
 
             command.SetGlobalFloat(DotWideId, drawWide);
 
-            command.DrawRenderer(lens, material, 0, GlassDepthPass);
+            DrawGlass(command, lens, material, GlassDepthPass);
             {
                 command.GenerateMips(copy);
                 Vector3 keepCenter = center, keepU = axisU, keepV = axisV;
@@ -3423,7 +3426,7 @@ namespace ScopeLensEffects
             Vector3 centre = bounds.center;
             if (sides[0] > 0.6f * sides[1] && camera != null)
             {
-                Vector3 toEye = lens.transform.InverseTransformDirection((camera.transform.position - lens.bounds.center).normalized);
+                Vector3 toEye = lens.transform.InverseTransformDirection((camera.transform.position - GlassBounds(lens).center).normalized);
                 Vector3 a = new Vector3(Mathf.Abs(toEye.x), Mathf.Abs(toEye.y), Mathf.Abs(toEye.z));
                 int facing = a.x >= a.y && a.x >= a.z ? 0 : a.y >= a.z ? 1 : 2;
                 if (facing != thin)
