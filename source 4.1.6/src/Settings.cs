@@ -265,7 +265,7 @@ namespace ScopeLensEffects
             SkipDigitalClipOn = config.Bind(general, SkipDigitalClipOnKey, false,
                 Describe("Only for a night vision / thermal clip-on (e.g. SkeetIR from MakeMagnifierGreatAgain) mounted in front of another scope, while the clip-on is in use. Off: the scope behind keeps its effects. On: no effects then, like a thermal scope.", 79));
             ReticleCover = config.Bind(general, ReticleCoverKey, true,
-                Describe("On: a rear sight, any other part of the gun or a hand between your eye and a red dot / reflex sight hides the reticle where it covers it, as in the real world. Off: the reticle shows through them, as the game draws it.", 78));
+                Describe("On: a rear sight, any other part of the gun, the sight's own housing or a hand between your eye and the glass of a red dot / reflex sight hides the reticle where it covers it, as in the real world. Off: the reticle shows through them, as the game draws it.", 78));
 
             FarLightFade = config.Bind(general, FarLightFadeKey, 12f,
                 Describe("How far away (metres) a light still gives its full rim arcs, ghosts and lit dirt, on scopes and red dots. Further away they fade out evenly and are gone at twice this distance (12: full up to 12 m, half at 18 m, none from 24 m). The sky (sun, moon) always counts. The light itself is never dimmed.", 72, new AcceptableValueRange<float>(10f, 100f)));

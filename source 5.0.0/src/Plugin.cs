@@ -12,7 +12,7 @@ namespace ScopeLensEffects
     {
         public const string Guid = "com.runrunromeo.scopeglassplay";
         public const string Name = "Scope Glassplay";
-        public const string Version = "1.3.0";
+        public const string Version = "1.3.1";
 
         internal const string DevGuid = "scopeglassplay.dev.spt416";
 
@@ -77,6 +77,7 @@ namespace ScopeLensEffects
             {
                 LensEffect.SendLateReads();
                 LensEffect.WatchRaid();
+                LensEffect.PrepareWhenLoaded();
                 LensEffect.PrepareTargets();
                 LensEffect.NoteFirstAimFrames();
             }

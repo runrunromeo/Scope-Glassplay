@@ -905,6 +905,17 @@ namespace ScopeLensEffects
                 dustOffsetsByKey.Clear();
                 if (DustEachRaid)
                     Plugin.Log.LogInfo($"[ScopeLens] new raid / hideout visit ({world.GetType().Name}): every scope and red dot gets a new dust placement (raid number {dustRaid})");
+            }
+            catch (Exception) { }
+        }
+
+        internal static void PrepareWhenLoaded()
+        {
+            if (prepared || Disabled) return;
+            try
+            {
+                if (!Singleton<AbstractGame>.Instantiated || !Singleton<GameWorld>.Instantiated) return;
+                if (Singleton<AbstractGame>.Instance.Status != GameStatus.Started || Singleton<GameWorld>.Instance.MainPlayer == null) return;
                 PrepareEarly();
             }
             catch (Exception) { }
@@ -947,13 +958,13 @@ namespace ScopeLensEffects
                 int methods = PrecompileCode();
                 double codeMs = clock.Elapsed.TotalMilliseconds - shaderMs - filesMs - passesMs;
                 FtoCompat.LookNow();
-                Plugin.Log.LogInfo($"[ScopeLens] prepared at raid / hideout start: shader {shaderMs:0} ms, saved files {filesMs:0} ms, " +
+                Plugin.Log.LogInfo($"[ScopeLens] prepared, the map is loaded: shader {shaderMs:0} ms, saved files {filesMs:0} ms, " +
                     $"shader passes made ready {passesMs:0} ms ({material.passCount} passes, each drawn once), code compiled {codeMs:0} ms " +
                     $"({methods} methods), FuckTheseOptics looked up {clock.Elapsed.TotalMilliseconds - shaderMs - filesMs - passesMs - codeMs:0} ms");
             }
             catch (Exception error)
             {
-                Plugin.Log.LogWarning($"[ScopeLens] could not prepare at raid / hideout start ({error.GetType().Name}: {error.Message}); done at the first aim instead");
+                Plugin.Log.LogWarning($"[ScopeLens] could not prepare after the map was loaded ({error.GetType().Name}: {error.Message}); done at the first aim instead");
             }
         }
 

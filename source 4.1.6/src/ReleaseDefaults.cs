@@ -16,6 +16,7 @@ namespace ScopeLensEffects
             "1. General", "Strength: Dirt", "100",
             "1. General", "Skip Night Vision And Thermal Scopes", "true",
             "1. General", "Skip Night Vision / Thermal Clip-Ons", "false",
+            "1. General", "Reticle Hidden Behind Objects", "true",
             "1. General", "Far Light Fade Distance (m)", "12",
             "1. General", "Bullet Spark Light", "0.35",
             "2. Eye Box", "Objective Diameter (mm)", "70.5",

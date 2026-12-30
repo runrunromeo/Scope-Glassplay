@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using UnityEngine.Rendering;
 using RenderStackStructure.Core;
@@ -14,6 +15,52 @@ namespace ScopeLensEffects
 
         private static bool ReticleCoverOn => Plugin.On && !Disabled && !reticleCoverFailed && Settings.ReticleCover.Value;
 
+        private static readonly Dictionary<Renderer, BodyPart[]> ownHousings = new Dictionary<Renderer, BodyPart[]>();
+        private static readonly BodyPart[] noHousing = new BodyPart[0];
+
+        private static BodyPart[] OwnHousing(Renderer glass)
+        {
+            if (ownHousings.TryGetValue(glass, out BodyPart[] known)) return known;
+            if (ownHousings.Count > 100) ownHousings.Clear();
+            LoadKnownDots();
+
+            if (housingNone.TryGetValue(glass, out int then) && then == knownDots.Count) return noHousing;
+            if (!HousingChecked(glass, out bool sure))
+            {
+                if (housingNone.Count > 100) housingNone.Clear();
+                if (sure) housingNone[glass] = knownDots.Count;
+                return noHousing;
+            }
+            known = Body(glass).Where(p => p.Part != null && p.Part.shadowCastingMode != ShadowCastingMode.ShadowsOnly).ToArray();
+            ownHousings[glass] = known;
+            return known;
+        }
+
+        private static readonly Dictionary<Renderer, int> housingNone = new Dictionary<Renderer, int>();
+
+        private static readonly HashSet<string> checkedHousings = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "linza/rmr|linza",
+            "linza_mode_001/mode_001/scope_eotech_Skeet|linza_mode_001",
+            "linza_mode_001/mode_001/scope_eotech_Skeet_working|linza_mode_001",
+        };
+
+        private static bool HousingChecked(Renderer glass, out bool sure)
+        {
+            string key = ScopeKey(glass);
+            sure = !key.EndsWith("|?", StringComparison.Ordinal);
+            if (knownDots.ContainsKey(key) || checkedHousings.Contains(key)) return true;
+            ScopePrefabCache sight = glass.GetComponentInParent<ScopePrefabCache>(true);
+            if (sight == null) return false;
+            foreach (CollimatorSight other in sight.GetComponentsInChildren<CollimatorSight>(true))
+            {
+                Renderer pane = other.Renderer != null ? other.Renderer : other.GetComponent<Renderer>();
+                if (pane == null || pane == glass || !knownDots.ContainsKey(ScopeKey(pane))) continue;
+                if (other.GetComponentInParent<ScopePrefabCache>(true) == sight) return true;
+            }
+            return false;
+        }
+
         private static bool FindReticleCover(Renderer glass, Camera camera)
         {
             reticleCover.Clear();
@@ -21,12 +68,8 @@ namespace ScopeLensEffects
             Vector3 at = box.m_Center, half = box.m_Extents;
             float grow = Mathf.Max(half.x, Mathf.Max(half.y, half.z));
             Vector3 eye = camera.transform.position;
-            foreach (BodyPart piece in GunCoverFor(glass).Parts)
-            {
-                Renderer part = piece.Part;
-                if (part == null || !part.enabled || !BetweenEyeAndGlass(part.bounds, eye, at, grow) || !part.gameObject.activeInHierarchy) continue;
-                foreach (int s in piece.SubMeshes) reticleCover.Add(new KeyValuePair<Renderer, int>(part, s));
-            }
+            AddReticleCover(OwnHousing(glass), eye, at, grow);
+            AddReticleCover(GunCoverFor(glass).Parts, eye, at, grow);
             if (!armsFailed && ArmsNow())
                 foreach (SkinnedMeshRenderer r in armRenderers)
                 {
@@ -34,6 +77,16 @@ namespace ScopeLensEffects
                     for (int s = 0; s < r.sharedMesh.subMeshCount; s++) reticleCover.Add(new KeyValuePair<Renderer, int>(r, s));
                 }
             return reticleCover.Count > 0;
+        }
+
+        private static void AddReticleCover(BodyPart[] parts, Vector3 eye, Vector3 at, float grow)
+        {
+            foreach (BodyPart piece in parts)
+            {
+                Renderer part = piece.Part;
+                if (part == null || !part.enabled || !BetweenEyeAndGlass(part.bounds, eye, at, grow) || !part.gameObject.activeInHierarchy) continue;
+                foreach (int s in piece.SubMeshes) reticleCover.Add(new KeyValuePair<Renderer, int>(part, s));
+            }
         }
 
         private static bool ReticleCoverReady()
