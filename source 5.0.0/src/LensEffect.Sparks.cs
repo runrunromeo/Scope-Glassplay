@@ -32,7 +32,8 @@ namespace ScopeLensEffects
             private static readonly List<ParticleSystem> systems = new List<ParticleSystem>();
             private static readonly List<ParticleSystemRenderer> renderers = new List<ParticleSystemRenderer>();
             private static readonly HashSet<int> known = new HashSet<int>();
-            private static ParticleSystem.Particle[] particles = new ParticleSystem.Particle[256];
+
+            private static Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<ParticleSystem.Particle> particles;
             private static readonly List<Vector3> verts = new List<Vector3>();
             private static readonly List<Vector4> shapes = new List<Vector4>();
             private static readonly List<Vector4> depths = new List<Vector4>();
@@ -76,12 +77,19 @@ namespace ScopeLensEffects
 
             internal static bool Hooked => hooked;
 
-            internal static void Install(Harmony harmony)
+            internal static void Installed500(bool awake, bool starts, bool light)
             {
-                Plugin.Log.LogInfo("[ScopeLens][sparks] Bullet Spark Light not ported to SPT 5.0 yet: sparks count fully");
+                hooked = awake;
+                pokeHooked = starts;
+                hitLightHooked = light;
+                Plugin.Log.LogInfo("[ScopeLens][sparks] " + (awake
+                    ? "watching the game's impact effects (Effects.Awake): Bullet Spark Light follows their spark and flash particles; " +
+                      (starts ? "all looked at only after a hit or a shot starts" : "all looked at every aimed frame (spark start hooks not found)") +
+                      (light ? "; the light each hit switches on (LightPool.Add) is followed too" : "; the light each hit switches on is NOT followed")
+                    : "the game's impact effects (Effects.Awake) not hooked: Bullet Spark Light does nothing"));
             }
 
-            private static void Poke()
+            internal static void Poke()
             {
                 pokedFrame = Time.frameCount;
             }
@@ -91,14 +99,14 @@ namespace ScopeLensEffects
             private static readonly List<HitLight> hitLights = new List<HitLight>();
             private static bool hitLightHooked;
 
-            private static void AfterLightPoolAdd(Vector3 position, float range, float time)
+            internal static void AfterLightPoolAdd(Vector3 position, float range, float time)
             {
                 if (!(range > 0f) || !(time > 0f)) return;
                 if (hitLights.Count >= MaxHitLights) hitLights.RemoveAt(0);
                 hitLights.Add(new HitLight { Position = position, Range = range, Start = Time.time, Life = time });
             }
 
-            private static void AfterAwake(Il2CppSystems.Effects.Effects __instance)
+            internal static void AfterAwake(Il2CppSystems.Effects.Effects __instance)
             {
                 try
                 {
@@ -109,6 +117,7 @@ namespace ScopeLensEffects
                     systems.Clear();
                     renderers.Clear();
                     known.Clear();
+                    LineSparks.Clear();
                     active.Clear();
                     isActive.Clear();
                     sprite.Clear();
@@ -120,9 +129,70 @@ namespace ScopeLensEffects
                     lookAll = true;
                     sweepAt = 0;
 
-                    Scan();
+                    taken = HasHollywoodFx() ? root.GetComponentsInChildren<ParticleSystem>(true) : null;
+                    scanPending = true;
                 }
                 catch (Exception error) { Fail(error); }
+            }
+
+            private static bool scanPending;
+            private static Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppArrayBase<ParticleSystem> taken;
+
+            private static bool HasHollywoodFx()
+            {
+                try { return BepInEx.Unity.IL2CPP.IL2CPPChainloader.Instance.Plugins.ContainsKey("com.janky.hollywoodfx"); }
+                catch (Exception) { return false; }
+            }
+
+            private static IEnumerable<ParticleSystem> SystemsNow()
+            {
+                if (taken != null)
+                {
+                    Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppArrayBase<ParticleSystem> first = taken;
+                    taken = null;
+                    foreach (ParticleSystem ps in first) yield return ps;
+                }
+                foreach (ParticleSystem ps in root.GetComponentsInChildren<ParticleSystem>(true)) yield return ps;
+            }
+
+            internal static void PrepareWhenLoaded()
+            {
+                if (!scanPending || !Wanted()) return;
+                try
+                {
+                    if (!Comfort.Common.Singleton<EFT.AbstractGame>.Instantiated || !Comfort.Common.Singleton<EFT.GameWorld>.Instantiated) return;
+                    if (Comfort.Common.Singleton<EFT.AbstractGame>.Instance.Status != EFT.GameStatus.Started ||
+                        Comfort.Common.Singleton<EFT.GameWorld>.Instance.MainPlayer == null) return;
+                    Camera camera = Camera.main;
+                    if (camera == null || root == null) return;
+                    scanPending = false;
+                    var clock = System.Diagnostics.Stopwatch.StartNew();
+                    Scan();
+                    double scanMs = clock.Elapsed.TotalMilliseconds;
+                    Vector3 at = camera.transform.position + 2f * camera.transform.forward;
+                    hitLights.Add(new HitLight { Position = at, Range = 0.5f, Start = Time.time, Life = 1f });
+                    lookAll = true;
+                    Mesh mesh = NewSparkMesh("warm-up");
+                    Build(camera, mesh, 1080f, out _, out _);
+                    hitLights.Clear();
+                    EmitSpot(at, at + 0.1f * camera.transform.right, 0.1f, 0.05f, 1f, false);
+                    if (systems.Count > 0 && systems[0] != null && renderers[0] != null)
+                    {
+                        ParticleSystem ps = systems[0];
+                        if (particles == null) particles = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<ParticleSystem.Particle>(256);
+                        ps.GetParticles(particles, 1);
+                        ParticleSystem.MainModule main = ps.main;
+                        float _ = MaxAbs(ps.transform.TransformPoint(particles[0].m_Position)) + MaxAbs(ps.transform.TransformVector(ps.transform.lossyScale)) +
+                            (main.simulationSpace == ParticleSystemSimulationSpace.Local ? 1f : 0f) + (main.scalingMode == ParticleSystemScalingMode.Hierarchy ? 1f : 0f) +
+                            renderers[0].velocityScale + renderers[0].lengthScale + (float)renderers[0].renderMode;
+                    }
+                    verts.Clear(); shapes.Clear(); depths.Clear(); tris.Clear();
+                    Object.Destroy(mesh);
+                    lookAll = true;
+                    Plugin.Log.LogInfo($"[ScopeLens][sparks] ready: {systems.Count} spark / flash systems of the impact effects looked over in {scanMs:0} ms, " +
+                        $"the rest made ready in {clock.Elapsed.TotalMilliseconds - scanMs:0} ms");
+                }
+                catch (Exception error) { scanPending = false; Fail(error); }
             }
 
             internal static bool Wanted() =>
@@ -167,7 +237,8 @@ namespace ScopeLensEffects
                 if (children == rootChildren || Time.unscaledTime < nextScan) return;
                 rootChildren = children;
                 nextScan = Time.unscaledTime + 2f;
-                foreach (ParticleSystem ps in root.GetComponentsInChildren<ParticleSystem>(true))
+                LineSparks.Scan(root);
+                foreach (ParticleSystem ps in SystemsNow())
                 {
                     if (ps == null || !known.Add(ps.GetInstanceID())) continue;
                     var r = ps.GetComponent<ParticleSystemRenderer>();
@@ -299,7 +370,8 @@ namespace ScopeLensEffects
                 bool lightSize = lightBySize[s];
                 if (!drawn && lightBase <= 0f) return true;
                 {
-                    if (particles.Length < count) particles = new ParticleSystem.Particle[Mathf.NextPowerOfTwo(count)];
+                    if (particles == null || particles.Length < count)
+                        particles = new Il2CppInterop.Runtime.InteropTypes.Arrays.Il2CppStructArray<ParticleSystem.Particle>(Mathf.NextPowerOfTwo(Mathf.Max(count, 256)));
                     int n = ps.GetParticles(particles, count);
                     alive += n;
                     if (verts.Count >= 4 * MaxSpots) return true;
@@ -322,14 +394,15 @@ namespace ScopeLensEffects
                         : main.scalingMode == ParticleSystemScalingMode.Local ? MaxAbs(ps.transform.localScale) : 1f;
                     for (int i = 0; i < n && verts.Count < 4 * MaxSpots; i++)
                     {
-                        Vector3 position = particles[i].position;
-                        Vector3 velocity = stretch ? particles[i].totalVelocity : Vector3.zero;
+                        ParticleSystem.Particle one = particles[i];
+                        Vector3 position = one.m_Position;
+                        Vector3 velocity = stretch ? one.m_Velocity + one.m_AnimatedVelocity : Vector3.zero;
                         if (frame != null)
                         {
                             position = frame.TransformPoint(position);
                             velocity = frame.TransformVector(velocity);
                         }
-                        float size = MaxAbs(particles[i].GetCurrentSize3D(ps)) * scale;
+                        float size = MaxAbs(one.GetCurrentSize3D(ps)) * scale;
 
                         if (lightBase > 0f) AddLight(position, lightSize ? lightBase * size : lightBase, false);
                         if (!drawn) continue;
@@ -464,16 +537,18 @@ namespace ScopeLensEffects
             if (!Sparks.Wanted()) return;
             if (sparkMeshScreen == null) sparkMeshScreen = NewSparkMesh("screen");
             int n = Sparks.Build(camera, sparkMeshScreen, target.height, out float nearest, out int alive);
-            if (n == 0) return;
+            int lines = LineSparks.Alive();
+            if (n + lines == 0) return;
             command.GetTemporaryRT(FarCId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
             farTempC = true;
             command.SetRenderTarget(new RenderTargetIdentifier(FarCId));
             command.ClearRenderTarget(false, true, Color.clear);
             command.SetGlobalVector(SparkSizeId, new Vector4(1f / target.width, 1f / target.height, 0f, 0f));
-            command.DrawMesh(sparkMeshScreen, Matrix4x4.identity, material, 0, SparkPass);
+            if (n > 0) command.DrawMesh(sparkMeshScreen, Matrix4x4.identity, material, 0, SparkPass);
+            if (lines > 0) LineSparks.Draw(command);
             command.SetGlobalTexture(SparkMapId, new RenderTargetIdentifier(FarCId));
             command.SetGlobalVector(SparkInfoId, new Vector4(1f, Sparks.Lever, 2f, 0f));
-            sparkSpotsNow = n;
+            sparkSpotsNow = n + lines;
         }
 
         private static void RecordScopeSparks(Camera camera, int width, int height)
@@ -483,11 +558,14 @@ namespace ScopeLensEffects
             if (!Sparks.Wanted()) return;
             if (sparkMeshScope == null) sparkMeshScope = NewSparkMesh("scope");
             int n = Sparks.Build(camera, sparkMeshScope, height, out sparkScopeNearest, out sparkScopeAlive);
-            if (n == 0) return;
+            int lines = LineSparks.Alive();
+            if (n + lines == 0) return;
             if (sparkScope == null || sparkScope.width != width || sparkScope.height != height || !sparkScope.IsCreated())
             {
                 if (sparkScope != null) { sparkScope.Release(); Object.Destroy(sparkScope); }
-                sparkScope = new RenderTexture(width, height, 0, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear)
+
+                const RenderTextureFormat maskFormat = RenderTextureFormat.ARGBHalf;
+                sparkScope = new RenderTexture(width, height, 0, maskFormat, RenderTextureReadWrite.Linear)
                 {
                     name = "Scope Lens Spark Mask",
                     filterMode = FilterMode.Bilinear,
@@ -498,12 +576,19 @@ namespace ScopeLensEffects
             farBuffer.SetRenderTarget(sparkScope);
             farBuffer.ClearRenderTarget(false, true, Color.clear);
             farBuffer.SetGlobalVector(SparkSizeId, new Vector4(1f / width, 1f / height, 0f, 0f));
-            farBuffer.DrawMesh(sparkMeshScope, Matrix4x4.identity, material, 0, SparkPass);
-            sparkScopeCount = n;
+            if (n > 0) farBuffer.DrawMesh(sparkMeshScope, Matrix4x4.identity, material, 0, SparkPass);
+            if (lines > 0)
+            {
+                Matrix4x4 view = camera.worldToCameraMatrix;
+                farBuffer.SetViewProjectionMatrices(view, camera.nonJitteredProjectionMatrix);
+                LineSparks.Draw(farBuffer);
+                farBuffer.SetViewProjectionMatrices(view, camera.projectionMatrix);
+            }
+            sparkScopeCount = n + lines;
             sparkScopeFrame = Time.frameCount;
         }
 
-        private static void RecordSparksThroughLens(CommandBuffer command, Renderer lens, RenderTexture target, int passes)
+        private static void RecordSparksThroughLens(CommandBuffer command, Renderer lens, RenderTexture target, Material game, int last)
         {
             if (!Sparks.Wanted()) return;
             bool fresh = sparkScope != null && sparkScope.IsCreated() && Time.frameCount - sparkScopeFrame <= 1;
@@ -511,10 +596,7 @@ namespace ScopeLensEffects
             if (n == 0) return;
             command.GetTemporaryRT(FarCId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.ARGBHalf, RenderTextureReadWrite.Linear);
             farTempC = true;
-            command.SetRenderTarget(new RenderTargetIdentifier(FarCId));
-            command.ClearRenderTarget(false, true, Color.clear);
-            command.SetGlobalTexture(CamTexId, sparkScope);
-            for (int pass = 0; pass < passes; pass++) command.DrawRenderer(lens, nativeMaterial, 0, pass);
+            DrawLensWith500(command, lens, game, last, FarCId, sparkScope);
             command.SetGlobalTexture(SparkMapId, new RenderTargetIdentifier(FarCId));
             command.SetGlobalVector(SparkInfoId, new Vector4(1f, Sparks.Lever, 1f, 0f));
             sparkSpotsNow = n;

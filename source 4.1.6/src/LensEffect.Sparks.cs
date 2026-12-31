@@ -154,6 +154,7 @@ namespace ScopeLensEffects
                     systems.Clear();
                     renderers.Clear();
                     known.Clear();
+                    LineSparks.Clear();
                     active.Clear();
                     isActive.Clear();
                     sprite.Clear();
@@ -212,6 +213,7 @@ namespace ScopeLensEffects
                 if (children == rootChildren || Time.unscaledTime < nextScan) return;
                 rootChildren = children;
                 nextScan = Time.unscaledTime + 2f;
+                LineSparks.Scan(root);
                 foreach (ParticleSystem ps in root.GetComponentsInChildren<ParticleSystem>(true))
                 {
                     if (ps == null || !known.Add(ps.GetInstanceID())) continue;
@@ -514,16 +516,18 @@ namespace ScopeLensEffects
             if (!Sparks.Wanted()) return;
             if (sparkMeshScreen == null) sparkMeshScreen = NewSparkMesh("screen");
             int n = Sparks.Build(camera, sparkMeshScreen, target.height, out float nearest, out int alive);
-            if (n == 0) return;
+            int lines = LineSparks.Alive();
+            if (n + lines == 0) return;
             command.GetTemporaryRT(FarCId, target.width, target.height, 0, FilterMode.Point, RenderTextureFormat.RGHalf, RenderTextureReadWrite.Linear);
             farTempC = true;
             command.SetRenderTarget(new RenderTargetIdentifier(FarCId));
             command.ClearRenderTarget(false, true, Color.clear);
             command.SetGlobalVector(SparkSizeId, new Vector4(1f / target.width, 1f / target.height, 0f, 0f));
-            command.DrawMesh(sparkMeshScreen, Matrix4x4.identity, material, 0, SparkPass);
+            if (n > 0) command.DrawMesh(sparkMeshScreen, Matrix4x4.identity, material, 0, SparkPass);
+            if (lines > 0) LineSparks.Draw(command);
             command.SetGlobalTexture(SparkMapId, new RenderTargetIdentifier(FarCId));
             command.SetGlobalVector(SparkInfoId, new Vector4(1f, Sparks.Lever, 2f, 0f));
-            sparkSpotsNow = n;
+            sparkSpotsNow = n + lines;
         }
 
         private static void RecordScopeSparks(Camera camera, int width, int height)
@@ -533,7 +537,8 @@ namespace ScopeLensEffects
             if (!Sparks.Wanted()) return;
             if (sparkMeshScope == null) sparkMeshScope = NewSparkMesh("scope");
             int n = Sparks.Build(camera, sparkMeshScope, height, out sparkScopeNearest, out sparkScopeAlive);
-            if (n == 0) return;
+            int lines = LineSparks.Alive();
+            if (n + lines == 0) return;
             if (sparkScope == null || sparkScope.width != width || sparkScope.height != height || !sparkScope.IsCreated())
             {
                 if (sparkScope != null) { sparkScope.Release(); Object.Destroy(sparkScope); }
@@ -548,8 +553,15 @@ namespace ScopeLensEffects
             farBuffer.SetRenderTarget(sparkScope);
             farBuffer.ClearRenderTarget(false, true, Color.clear);
             farBuffer.SetGlobalVector(SparkSizeId, new Vector4(1f / width, 1f / height, 0f, 0f));
-            farBuffer.DrawMesh(sparkMeshScope, Matrix4x4.identity, material, 0, SparkPass);
-            sparkScopeCount = n;
+            if (n > 0) farBuffer.DrawMesh(sparkMeshScope, Matrix4x4.identity, material, 0, SparkPass);
+            if (lines > 0)
+            {
+                Matrix4x4 view = camera.worldToCameraMatrix;
+                farBuffer.SetViewProjectionMatrices(view, camera.nonJitteredProjectionMatrix);
+                LineSparks.Draw(farBuffer);
+                farBuffer.SetViewProjectionMatrices(view, camera.projectionMatrix);
+            }
+            sparkScopeCount = n + lines;
             sparkScopeFrame = Time.frameCount;
         }
 

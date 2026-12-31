@@ -74,6 +74,8 @@ namespace ScopeLensEffects
             Add(shown, inner, s, "1. General", Settings.SkipDigitalClipOnKey, false);
             Add(shown, inner, s, "1. General", Settings.ReticleCoverKey, false);
             Add(shown, inner, s, "1. General", Settings.FarLightFadeKey, false);
+
+            Add(shown, inner, s, "1. General", "Bullet Spark Light", false);
             s = "02. Eye Box";
             Add(shown, inner, s, "2. Eye Box", "Objective Diameter (mm)", false);
             Add(shown, inner, s, "2. Eye Box", "Eye Box Scale", false);

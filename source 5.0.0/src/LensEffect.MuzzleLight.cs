@@ -24,7 +24,7 @@ namespace ScopeLensEffects
                     float now = Time.time;
                     for (int i = 0; i < muzzles.Count; i++)
                     {
-                        if (!ReferenceEquals(muzzles[i].Manager, __instance)) continue;
+                        if (muzzles[i].Manager.Pointer != __instance.Pointer) continue;
                         Muzzle known = muzzles[i];
                         known.Shot = now;
                         muzzles[i] = known;

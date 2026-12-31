@@ -203,6 +203,7 @@ Shader "ScopeLensEffects/LensDistortion"
 
         float4 _SgSparkInfo;
         sampler2D _SgSparkMap, _SgFarB;
+        float4 _SgFarMode;
 
         sampler2D _SgRaw;
         float4 _SgRawInfo;
@@ -218,7 +219,8 @@ Shader "ScopeLensEffects/LensDistortion"
                 c = float2(b.x > 1e-3 ? c.x / b.x : 0.0, b.y > 1e-3 ? c.y / b.y : 0.0);
             }
             if (_SgSparkInfo.w < 0.5) c.y = 0.0;
-            return saturate(c / 64.0);
+
+            return saturate(c / (_SgFarMode.z > 0.5 && _SgSparkInfo.z < 1.5 ? 48.0 : 64.0));
         }
         float DebrisAt(float2 pixel) { return CoverLive(pixel).y; }
 
@@ -2191,8 +2193,6 @@ Shader "ScopeLensEffects/LensDistortion"
 
             sampler2D _SgFarA;
             sampler2D _SgFarBlack;
-            float4 _SgFarMode;
-
             sampler2D _SgLightDist;
 
             sampler2D _SgSunMain, _SgFarSun;
@@ -2332,25 +2332,47 @@ Shader "ScopeLensEffects/LensDistortion"
                 return o;
             }
 
+            float4 _CameraDepthTexture_TexelSize;
+            float2 Around(int t)
+            {
+                static const float2 at[13] = { float2(0, 0), float2(1, 0), float2(-1, 0), float2(0, 1), float2(0, -1), float2(2, 0), float2(-2, 0),
+                    float2(0, 2), float2(0, -2), float2(1.5, 1.5), float2(-1.5, 1.5), float2(1.5, -1.5), float2(-1.5, -1.5) };
+                return at[t] * max(_SgSparkSize.xy, _CameraDepthTexture_TexelSize.xy);
+            }
+
+            float SeenFar(float2 uv)
+            {
+                float far = 0.0;
+                [unroll] for (int t = 0; t < 13; t++)
+                {
+                    float m = EyeMetres(uv + Around(t));
+                    far = max(far, m > 0.0 ? m : 1e6);
+                }
+                return far;
+            }
+
             float4 fragSpark(v2fSpark i) : SV_Target
             {
                 if (i.shape.w < 0.0)
                 {
-                    float at = EyeMetres(i.pos.xy * _SgSparkSize.xy);
-                    if (!(at > 0.0)) return float4(0, 0, 0, 0);
-                    float3 offset = float3(i.shape.xy * at, at) - float3(i.depth.zw, i.depth.x);
 
-                    float lit = (1.0 - smoothstep(0.9, 1.0, length(offset) / max(i.shape.z, 1e-3))) * 64.0 * saturate(i.depth.y);
-                    return float4(lit, 0, lit, lit);
+                    float near = 1e6;
+                    [unroll] for (int t = 0; t < 13; t++)
+                    {
+                        float at = EyeMetres(i.pos.xy * _SgSparkSize.xy + Around(t));
+                        if (at > 0.0) near = min(near, length(float3(i.shape.xy * at, at) - float3(i.depth.zw, i.depth.x)));
+                    }
+
+                    float lit = (1.0 - smoothstep(0.9, 1.0, near / max(i.shape.z, 1e-3))) * 64.0 * saturate(i.depth.y);
+                    return float4(lit, lit, lit, lit);
                 }
                 float d = length(float2(max(abs(i.shape.x) - i.shape.z, 0.0), i.shape.y));
                 float m = 1.0 - smoothstep(i.shape.w, 1.0, d);
-                float seen = EyeMetres(i.pos.xy * _SgSparkSize.xy);
-                if (seen > 0.0 && seen < i.depth.x - i.depth.y) m = 0.0;
+                if (SeenFar(i.pos.xy * _SgSparkSize.xy) < i.depth.x - i.depth.y) m = 0.0;
 
                 m *= 64.0 * saturate(i.depth.z);
 
-                return i.depth.w > 0.5 ? float4(0, m, m, m) : float4(m, 0, m, m);
+                return i.depth.w > 0.5 ? float4(0, m, m, m) : float4(m, m, m, m);
             }
             ENDCG
         }

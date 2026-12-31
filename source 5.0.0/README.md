@@ -26,7 +26,7 @@ folder here before building.
 | File | What it does |
 |---|---|
 | `src/Plugin.cs` | The plugin: loads the settings, installs the hooks, the per-frame calls, stands aside for the dev build. |
-| `src/Hooks500.cs` | The two hooks into the game: after the scope picture and after the red dot. |
+| `src/Hooks500.cs` | The hooks into the game: after the scope picture, after the red dot, and where shots and hits throw sparks and light. |
 | `src/LensHook500.cs`, `src/Stubs500.cs` | What one draw hands over in SPT 5.0, and stand-ins for the parts only the SPT 4.1.6 build has. |
 | `src/LensEffect500.cs` | SPT 5.0: where the effects are drawn, the lens outline they end at, the smooth picture edge. |
 | `src/LensEffect.cs` | Draws the effects on the scope picture and on red dot / reflex glass, with the built-in sight data. |
@@ -39,7 +39,10 @@ folder here before building.
 | `src/LensEffect.ReticleCover.cs` | The same parts and the arms hide the red dot's reticle. |
 | `src/GlassMesh500.cs`, `src/GlassOutline500.cs` | The outline of a red dot glass in SPT 5.0: its effects never go past it. |
 | `src/CameraEvents500.cs`, `src/Readback500.cs` | Unity camera events and read-backs the SPT 5.0 way. |
-| `src/LensEffect.LightSkip.cs`, `src/LensEffect.Sparks.cs`, `src/LensEffect.MuzzleLight.cs`, `src/LensEffect.GlassScale.cs` | Shared with the SPT 4.1.6 build; not in use in SPT 5.0 yet. |
+| `src/LensEffect.Sparks.cs` | Bullet Spark Light: follows the sparks and impact flashes of shots (and the light a hit casts) so their light counts only as much as set. |
+| `src/LensEffect.LineSparks.cs` | Bullet Spark Light: the game's flying line sparks, which are no particle system. |
+| `src/LensEffect.MuzzleLight.cs` | Bullet Spark Light on scopes: the game's own muzzle flash light, turned down in the scope picture only. |
+| `src/LensEffect.LightSkip.cs`, `src/LensEffect.GlassScale.cs` | Shared with the SPT 4.1.6 build; not in use in SPT 5.0 yet. |
 | `src/Settings.cs` | All effect settings (bound to a file that is never written). |
 | `src/ReleaseMenu.cs` | The F12 menu (24 sections) and how it feeds the effect settings (Overall Strength, Dirt %). |
 | `src/ReleaseDefaults.cs` | The default look. |

@@ -41,6 +41,7 @@ folder here before building.
 | `src/LensEffect.LightSkip.cs` | Skip Light Effects With No Light. |
 | `src/PiPDisablerCompat.cs` | Works with PiP Disabler: the effects on the scope picture it draws without picture-in-picture. |
 | `src/LensEffect.Sparks.cs` | Bullet Spark Light: follows the sparks and impact flashes of shots (and the light a hit casts) so their light counts only as much as set. |
+| `src/LensEffect.LineSparks.cs` | Bullet Spark Light: the game's flying line sparks, which are no particle system. |
 | `src/LensEffect.MuzzleLight.cs` | Bullet Spark Light on scopes: the game's own muzzle flash light, turned down in the scope picture only. |
 | `src/LensEffect.GlassScale.cs` | Red dot glass scaled by another mod (e.g. Red Dot Tweaker's Dot Scale): the effects keep the glass at its own size. |
 | `src/Settings.cs` | All effect settings (bound to a file that is never written). |

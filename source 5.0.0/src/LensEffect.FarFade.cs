@@ -238,7 +238,7 @@ namespace ScopeLensEffects
 
         private static void FarPreRender(Camera camera)
         {
-            if (!sparkPending || farFailed || camera == null || camera != retriceCamera || farBuffer == null) return;
+            if (!sparkPending || farFailed || camera == null || !IsFarCamera(camera) || farBuffer == null) return;
             sparkPending = false;
             try
             {
@@ -424,6 +424,8 @@ namespace ScopeLensEffects
                 command.SetGlobalTexture(FarSunId, new RenderTargetIdentifier(FarSunId));
                 sunInfo.y = 1f;
             }
+
+            RecordSparksThroughLens(command, lens, target, game, last);
             command.SetGlobalTexture(CamTexId, camTex);
             command.SetGlobalTexture(FarBId, new RenderTargetIdentifier(FarBId));
             command.SetGlobalTexture(FarBlackId, new RenderTargetIdentifier(FarBlackId));
